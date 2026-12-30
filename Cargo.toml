@@ -6,4 +6,4 @@ description = "Control sleep and AI tracking on the original OBSBOT Tiny over US
 publish = false
 
 [dependencies]
-rusb = { version = "0.9.4", features = ["vendored"] }
+nusb = "0.2.11"

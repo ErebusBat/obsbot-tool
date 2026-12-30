@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use rusb::{DeviceHandle, GlobalContext};
+use nusb::descriptors::ConfigurationDescriptor;
+use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient};
+use nusb::{Device, MaybeFuture};
 
 use crate::protocol::{Command, Preset, Report, Status};
 
@@ -13,7 +15,7 @@ const ZOOM_ABSOLUTE: u16 = 0x0b00;
 const PRESETS: u16 = 0x0700;
 
 pub struct UsbCamera {
-    handle: DeviceHandle<GlobalContext>,
+    handle: Device,
     message_unit: u16,
     camera_terminal: u16,
     sequence: u16,
@@ -21,31 +23,26 @@ pub struct UsbCamera {
 
 impl UsbCamera {
     pub fn open() -> Result<Self, String> {
-        let devices = rusb::devices().map_err(|e| format!("Cannot enumerate USB devices ({e})"))?;
-        let mut matches = devices.iter().filter(|device| {
-            device
-                .device_descriptor()
-                .is_ok_and(|desc| (desc.vendor_id(), desc.product_id()) == TINY)
-        });
+        let mut matches = nusb::list_devices()
+            .wait()
+            .map_err(|e| format!("Cannot enumerate USB devices ({e})"))?
+            .filter(|dev| (dev.vendor_id(), dev.product_id()) == TINY);
         let device = matches
             .next()
             .ok_or("No original OBSBOT Tiny (3564:fef0) found")?;
         if matches.next().is_some() {
             return Err("Multiple OBSBOT Tiny cameras found. Connect only one.".into());
         }
-        let config = device
-            .active_config_descriptor()
-            .map_err(|e| format!("Cannot read the Tiny's USB configuration ({e})"))?;
-        let (message_unit, camera_terminal) = config
-            .interfaces()
-            .flat_map(|interface| interface.descriptors())
-            .filter(|desc| desc.class_code() == 0x0e && desc.sub_class_code() == 1)
-            .find_map(|desc| control_indices(desc.interface_number(), desc.extra()))
-            .ok_or("Missing OBSBOT message extension or camera terminal")?;
-        // Endpoint zero works alongside the macOS video driver. Never detach it.
+        // Use endpoint zero without claiming the video interface or detaching its driver.
         let handle = device
             .open()
+            .wait()
             .map_err(|e| format!("Cannot open the Tiny ({e})"))?;
+        let config = handle
+            .active_configuration()
+            .map_err(|e| format!("Cannot read the Tiny's USB configuration ({e})"))?;
+        let (message_unit, camera_terminal) =
+            video_controls(config).ok_or("Missing OBSBOT message extension or camera terminal")?;
         Ok(Self {
             handle,
             message_unit,
@@ -55,21 +52,36 @@ impl UsbCamera {
     }
 
     fn read<const N: usize>(&self, request: u8, value: u16, index: u16) -> Result<[u8; N], String> {
-        let mut data = [0; N];
-        let size = self
+        let transfer = ControlIn {
+            control_type: ControlType::Class,
+            recipient: Recipient::Interface,
+            request,
+            value,
+            index,
+            length: u16::try_from(N).map_err(|_| "Tiny read exceeds the USB length limit")?,
+        };
+        let data = self
             .handle
-            .read_control(0xa1, request, value, index, &mut data, TIMEOUT)
+            .control_in(transfer, TIMEOUT)
+            .wait()
             .map_err(|e| format!("Tiny read failed at {index:04x}/{value:04x} ({e})"))?;
-        check_size(size, N)?;
-        Ok(data)
+        exact_read(&data)
     }
 
     fn write(&self, value: u16, index: u16, data: &[u8]) -> Result<(), String> {
-        let size = self
-            .handle
-            .write_control(0x21, 0x01, value, index, data, TIMEOUT)
-            .map_err(|e| format!("Tiny write failed at {index:04x}/{value:04x} ({e})"))?;
-        check_size(size, data.len())
+        let transfer = ControlOut {
+            control_type: ControlType::Class,
+            recipient: Recipient::Interface,
+            request: 0x01, // SET_CUR
+            value,
+            index,
+            data,
+        };
+        // nusb reports completion without a byte count. The CLI checks state where available.
+        self.handle
+            .control_out(transfer, TIMEOUT)
+            .wait()
+            .map_err(|e| format!("Tiny write failed at {index:04x}/{value:04x} ({e})"))
     }
 
     fn write_v0(&mut self, report: Report) -> Result<(), String> {
@@ -126,13 +138,16 @@ impl crate::Camera for UsbCamera {
     }
 }
 
-fn check_size(size: usize, expected: usize) -> Result<(), String> {
-    if size != expected {
-        return Err(format!(
-            "Incomplete Tiny transfer ({size} of {expected} bytes)"
-        ));
-    }
-    Ok(())
+fn exact_read<const N: usize>(data: &[u8]) -> Result<[u8; N], String> {
+    data.try_into()
+        .map_err(|_| format!("Expected {N} bytes from the Tiny, received {}", data.len()))
+}
+
+fn video_controls(config: ConfigurationDescriptor<'_>) -> Option<(u16, u16)> {
+    config
+        .interface_alt_settings()
+        .filter(|desc| desc.class() == 0x0e && desc.subclass() == 1)
+        .find_map(|desc| control_indices(desc.interface_number(), desc.descriptors().as_bytes()))
 }
 
 // Walk class-specific descriptors by bLength. The Tiny has two extension units.
@@ -161,6 +176,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finds_controls_only_in_the_video_control_interface() {
+        let mut config = vec![9, 2, 0, 0, 2, 1, 0, 0x80, 50];
+        // Put matching descriptors on a streaming interface first.
+        for (interface, subclass) in [(3, 2), (4, 1)] {
+            config.extend([9, 4, interface, 0, 1, 0x0e, subclass, 0, 0]);
+            config.extend([6, 0x24, 2, 1, 1, 2]);
+            config.extend([27, 0x24, 6, 2]);
+            config.extend(MESSAGE_GUID);
+            config.extend([7, 1, 6, 2, 255, 255, 0]);
+            config.extend([7, 5, 0x81, 3, 16, 0, 1]);
+        }
+        let total = config.len() as u16;
+        config[2..4].copy_from_slice(&total.to_le_bytes());
+        let config = ConfigurationDescriptor::new(&config).unwrap();
+        assert_eq!(video_controls(config), Some((0x0204, 0x0104)));
+    }
+
+    #[test]
     fn selects_the_message_unit_by_guid_and_preserves_interface_number() {
         let mut descriptors = vec![3, 0x24, 1, 6, 0x24, 2, 1, 1, 2, 20, 0x24, 6, 6];
         descriptors.extend([0; 16]);
@@ -181,9 +214,11 @@ mod tests {
     }
 
     #[test]
-    fn short_transfers_are_errors() {
-        assert!(check_size(59, 60).is_err());
-        assert!(check_size(60, 60).is_ok());
-        assert!(check_size(1, 2).is_err());
+    fn reads_require_the_exact_report_or_zoom_length() {
+        assert!(exact_read::<60>(&[0; 59]).is_err());
+        assert_eq!(exact_read::<60>(&[7; 60]).unwrap(), [7; 60]);
+        assert!(exact_read::<2>(&[0]).is_err());
+        assert!(exact_read::<2>(&[0, 1, 2]).is_err());
+        assert_eq!(exact_read::<2>(&[50, 0]).unwrap(), [50, 0]);
     }
 }
