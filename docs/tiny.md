@@ -60,10 +60,12 @@ A completed SET_CUR only confirms USB delivery. For power and tracking the
 CLI polls status every 100 ms for up to about three seconds to confirm the
 requested change.
 
-With `--auto-activate`, an operation that needs power first sends Activate
-if byte 9 is 3. It waits for byte 9 to become 1 before continuing. The
-tracking check uses that fresh report because the lock flag may change
-during wake-up. An unknown power state or failed wake stops the operation.
+By default, an operation that needs an awake camera sends Activate if
+byte 9 is 3. With `--no-auto-activate`, it exits with code 1 in that case
+and sends no Activate command. After sending Activate, the CLI waits for
+byte 9 to become 1 before continuing. The tracking check uses that fresh
+report because the lock flag may change during wake-up. An unknown power
+state or failed wake stops the operation.
 
 The V0 sequence starts at zero on each open. If activation is followed by
 a second V0 command, that frame uses sequence 1 with a recomputed CRC.
@@ -143,7 +145,10 @@ write, sends SET_CUR and polls GET_CUR on the same control.
 
 Verified a change from 50 to 37 on the connected Tiny. An independent
 GET_CUR returned `25 00`. A sleeping Tiny returned zero for GET_CUR despite
-resuming at 50, so the CLI requires an awake camera for zoom.
+resuming at 50, so the CLI checks power before reading zoom. On the
+connected Tiny, `zoom --no-auto-activate` left the camera asleep and exited
+with code 1. Plain `zoom` woke it and reported `zoom=50`. The same read
+with `--no-auto-activate` then succeeded. The test restored sleep.
 
 ## Gimbal reset
 

@@ -31,33 +31,35 @@ For a command on your PATH, run `cargo install --path . --locked`.
 
 ### Wake automatically
 
-Pass `--auto-activate` before or after a command to wake a sleeping Tiny
-and wait for it to report that it's awake. The camera stays awake afterward.
+By default, `lock`, `unlock`, `zoom` (read or set), `gimbal reset` and preset
+recall wake a sleeping Tiny and wait for it to report that it's awake.
+The camera stays awake afterward. `status`, `preset list`, `sleep` and
+attempts to recall an empty slot never wake it.
+
+Pass `--no-auto-activate` before or after the command to disable automatic
+wake-up for that invocation. If the command needs an awake camera and the
+Tiny is asleep, the tool exits with code 1 and leaves it asleep.
 
 ```sh
-obsbot-tool --auto-activate preset 2
-obsbot-tool zoom 50 --auto-activate
+obsbot-tool --no-auto-activate preset 2
+obsbot-tool zoom 50 --no-auto-activate
 ```
 
-This works with `lock`, `unlock`, both forms of `zoom`, `gimbal reset` and
-preset recall. Without the flag, these commands still require an awake
-camera. `status`, `preset list` and `sleep` never wake it. An empty preset
-slot also leaves a sleeping camera asleep.
+Existing scripts can still pass `--auto-activate` explicitly.
 
 ### Command behavior
 
 Center's **AI Lock/Unlock** controls whom the camera follows.
-Both commands leave lens focus unchanged and require an awake camera.
+Both commands leave lens focus unchanged.
 While asleep, the camera can retain the old lock flag, so the CLI reports
 `tracking=inactive`.
 
-Zoom uses whole percentages of the supported range. Wake the camera before
-reading or setting zoom. A sleeping Tiny can report a misleading zero.
+Zoom uses whole percentages of the supported range. The tool checks that
+the camera is awake because a sleeping Tiny can report a misleading zero.
 
-Gimbal reset and preset recall require an awake camera. The CLI uses
-Center's slot numbers 1, 2 and 3. It checks for a saved position before
-recall and never creates, replaces or deletes presets. To keep a steady
-frame, run `unlock` before moving the camera.
+The CLI uses Center's slot numbers 1, 2 and 3. It checks for a saved
+position before recall and never creates, replaces or deletes presets.
+To keep a steady frame, run `unlock` before moving the camera.
 
 Power, tracking and zoom commands skip redundant writes and check the
 reported state for up to about three seconds. For gimbal reset and preset

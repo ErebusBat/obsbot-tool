@@ -20,9 +20,10 @@ trait Camera {
 const HELP: &str = "\
 Control one original OBSBOT Tiny over USB.
 
-Usage: obsbot-tool [--auto-activate] <command> [arguments]
+Usage: obsbot-tool [--no-auto-activate] <command> [arguments]
 
-  --auto-activate   Wake if needed and leave the camera awake
+  --auto-activate     Wake if needed and leave the camera awake (default)
+  --no-auto-activate  Fail if the command would wake the camera automatically
 
   status            Read power and AI tracking state
   activate          Wake the camera (alias: wake)
@@ -54,18 +55,22 @@ struct Cli {
 }
 
 fn parse<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Cli, &'static str> {
-    let mut auto_activate = false;
+    let mut auto_activate = None;
     let mut words = Vec::new();
     for arg in args {
         match arg {
-            "--auto-activate" if auto_activate => return Err("Use --auto-activate only once."),
-            "--auto-activate" => auto_activate = true,
+            "--auto-activate" | "--no-auto-activate" => {
+                if auto_activate.is_some() {
+                    return Err("Specify only one activation option.");
+                }
+                auto_activate = Some(arg == "--auto-activate");
+            }
             _ => words.push(arg),
         }
     }
     Ok(Cli {
         action: parse_action(&words)?,
-        auto_activate,
+        auto_activate: auto_activate.unwrap_or(true),
     })
 }
 
@@ -189,7 +194,7 @@ fn ensure_awake(camera: &mut impl Camera, auto_activate: bool) -> Result<Status,
     }
     if !auto_activate {
         return Err(format!(
-            "Activate the camera first or use --auto-activate ({status})"
+            "Activate the camera first or omit --no-auto-activate ({status})"
         ));
     }
     send_and_verify(camera, Command::Activate)
@@ -307,14 +312,14 @@ mod tests {
     }
 
     #[test]
-    fn tracking_requires_opt_in_to_wake_a_sleeping_camera() {
+    fn tracking_respects_no_auto_activate() {
         let mut camera = FakeCamera::default();
         for command in ["lock", "unlock"] {
             camera.readings.push_back(reading(3, 1));
             assert!(
-                invoke(&mut camera, &[command])
+                invoke(&mut camera, &["--no-auto-activate", command])
                     .unwrap_err()
-                    .contains("--auto-activate")
+                    .contains("--no-auto-activate")
             );
         }
         assert!(camera.sent.is_empty());
@@ -327,7 +332,7 @@ mod tests {
             .readings
             .extend([reading(3, 0), reading(3, 0), reading(1, 0)]);
         assert_eq!(
-            invoke(&mut camera, &["activate"]),
+            invoke(&mut camera, &["--no-auto-activate", "activate"]),
             Ok(reading(1, 0).to_string())
         );
         assert_eq!(camera.sent, [Command::Activate]);
@@ -354,16 +359,16 @@ mod tests {
             invoke(&mut camera, &["preset", "list"]).unwrap(),
             "presets=3"
         );
-        assert!(invoke(&mut camera, &["preset", "3"]).is_err());
+        assert!(invoke(&mut camera, &["--no-auto-activate", "preset", "3"]).is_err());
         assert!(
-            invoke(&mut camera, &["--auto-activate", "preset", "2"])
+            invoke(&mut camera, &["preset", "2"])
                 .unwrap_err()
                 .contains("empty")
         );
         assert!(camera.recalls.is_empty());
         assert!(camera.sent.is_empty());
         assert_eq!(parse(["preset", "3"]), parse(["preset", "recall", "3"]));
-        invoke(&mut camera, &["preset", "recall", "3", "--auto-activate"]).unwrap();
+        invoke(&mut camera, &["preset", "recall", "3"]).unwrap();
         assert_eq!(camera.recalls, [third]);
         assert_eq!(camera.sent, [Command::Activate]);
         for invalid in ["0", "4", "-1", "save", "delete"] {
@@ -374,15 +379,18 @@ mod tests {
     #[test]
     fn reset_sends_one_request_only_when_awake() {
         let mut camera = FakeCamera::default();
-        camera.readings.extend([reading(3, 0), reading(1, 0)]);
-        assert!(invoke(&mut camera, &["gimbal", "reset"]).is_err());
+        camera
+            .readings
+            .extend([reading(3, 0), reading(3, 0), reading(1, 0)]);
+        assert!(invoke(&mut camera, &["gimbal", "reset", "--no-auto-activate"]).is_err());
         assert_eq!(camera.resets, 0);
+        assert!(camera.sent.is_empty());
         assert_eq!(
-            invoke(&mut camera, &["gimbal", "reset", "--auto-activate"]).unwrap(),
+            invoke(&mut camera, &["gimbal", "reset"]).unwrap(),
             "gimbal=reset-requested"
         );
         assert_eq!(camera.resets, 1);
-        assert!(camera.sent.is_empty());
+        assert_eq!(camera.sent, [Command::Activate]);
     }
 
     #[test]
@@ -408,9 +416,11 @@ mod tests {
             reading(1, 0),
             reading(1, 0),
         ]);
-        assert!(invoke(&mut camera, &["zoom"]).is_err());
-        assert_eq!(invoke(&mut camera, &["zoom"]).unwrap(), "zoom=0");
-        assert!(invoke(&mut camera, &["zoom", "50"]).is_err());
+        let read = ["zoom", "--no-auto-activate"];
+        assert!(invoke(&mut camera, &read).is_err());
+        assert_eq!(invoke(&mut camera, &read).unwrap(), "zoom=0");
+        assert!(invoke(&mut camera, &["zoom", "50", "--no-auto-activate"]).is_err());
+        assert!(camera.sent.is_empty());
         assert!(camera.zoom_writes.is_empty());
         for _ in 0..2 {
             assert_eq!(invoke(&mut camera, &["zoom", "50"]).unwrap(), "zoom=50");
@@ -419,14 +429,23 @@ mod tests {
     }
 
     #[test]
-    fn auto_activate_accepts_either_position_and_checks_usage() {
-        let args = parse(["--auto-activate", "zoom", "25"]);
-        assert_eq!(args, parse(["zoom", "25", "--auto-activate"]));
-        assert!(args.unwrap().auto_activate);
-        assert!(!parse(["lock"]).unwrap().auto_activate);
-        assert!(parse(["--auto-activate"]).is_err());
-        assert!(parse(["--auto-activate", "lock", "--auto-activate"]).is_err());
-        assert!(parse(["--auto-activate", "zoom", "101"]).is_err());
+    fn auto_activate_is_the_default_and_accepts_either_flag_position() {
+        assert!(parse(["lock"]).unwrap().auto_activate);
+        for (flag, enabled) in [("--auto-activate", true), ("--no-auto-activate", false)] {
+            let args = parse([flag, "zoom", "25"]);
+            assert_eq!(args, parse(["zoom", "25", flag]));
+            assert_eq!(args.unwrap().auto_activate, enabled);
+        }
+    }
+
+    #[test]
+    fn activation_flags_reject_conflicts_duplicates_and_invalid_commands() {
+        for flag in ["--auto-activate", "--no-auto-activate"] {
+            assert!(parse([flag]).is_err());
+            assert!(parse([flag, "lock", "--auto-activate"]).is_err());
+            assert!(parse([flag, "lock", "--no-auto-activate"]).is_err());
+            assert!(parse([flag, "zoom", "101"]).is_err());
+        }
     }
 
     #[test]
@@ -436,7 +455,7 @@ mod tests {
             .readings
             .extend([reading(3, 0), reading(3, 0), reading(1, 1), reading(1, 0)]);
         assert_eq!(
-            invoke(&mut camera, &["--auto-activate", "unlock"]).unwrap(),
+            invoke(&mut camera, &["unlock"]).unwrap(),
             "power=awake tracking=unlocked"
         );
         assert_eq!(camera.sent, [Command::Activate, Command::Unlock]);
@@ -444,7 +463,7 @@ mod tests {
         camera.sent.clear();
         camera.readings.extend([reading(3, 0), reading(1, 1)]);
         assert_eq!(
-            invoke(&mut camera, &["lock", "--auto-activate"]).unwrap(),
+            invoke(&mut camera, &["lock"]).unwrap(),
             "power=awake tracking=locked"
         );
         assert_eq!(camera.sent, [Command::Activate]);
@@ -456,14 +475,8 @@ mod tests {
         camera
             .readings
             .extend([reading(3, 0), reading(1, 0), reading(3, 0), reading(1, 0)]);
-        assert_eq!(
-            invoke(&mut camera, &["--auto-activate", "zoom"]).unwrap(),
-            "zoom=0"
-        );
-        assert_eq!(
-            invoke(&mut camera, &["zoom", "25", "--auto-activate"]).unwrap(),
-            "zoom=25"
-        );
+        assert_eq!(invoke(&mut camera, &["zoom"]).unwrap(), "zoom=0");
+        assert_eq!(invoke(&mut camera, &["zoom", "25"]).unwrap(), "zoom=25");
         assert_eq!(camera.sent, [Command::Activate, Command::Activate]);
         assert_eq!(camera.zoom_writes, [25]);
     }
@@ -472,9 +485,9 @@ mod tests {
     fn auto_activate_skips_commands_that_work_asleep() {
         let mut camera = FakeCamera::default();
         camera.readings.extend([reading(3, 0), reading(3, 0)]);
-        invoke(&mut camera, &["--auto-activate", "status"]).unwrap();
-        invoke(&mut camera, &["--auto-activate", "preset", "list"]).unwrap();
-        invoke(&mut camera, &["--auto-activate", "sleep"]).unwrap();
+        invoke(&mut camera, &["status"]).unwrap();
+        invoke(&mut camera, &["preset", "list"]).unwrap();
+        invoke(&mut camera, &["sleep"]).unwrap();
         assert!(camera.sent.is_empty());
     }
 
@@ -482,7 +495,7 @@ mod tests {
     fn unknown_power_or_failed_wake_blocks_the_requested_action() {
         let mut camera = FakeCamera::default();
         camera.readings.extend([reading(0xff, 0), reading(3, 0)]);
-        let args = ["--auto-activate", "gimbal", "reset"];
+        let args = ["gimbal", "reset"];
         assert!(invoke(&mut camera, &args).is_err());
         assert!(camera.sent.is_empty());
         assert!(
