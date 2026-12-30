@@ -15,8 +15,8 @@ When the call ends, put the camera to sleep with `obsbot-tool sleep`.
 
 ## Choose a branch
 
-Both branches support the same camera commands. The default branch
-(`main`) currently uses `libusb`.
+The default branch (`main`) uses `nusb`. The camera commands are the same
+on all three branches.
 
 | Branch | USB library | Build requirements |
 | --- | --- | --- |
@@ -24,10 +24,10 @@ Both branches support the same camera commands. The default branch
 | [`libusb`](https://github.com/ErebusBat/obsbot-tool/tree/libusb) | `rusb` calls the C library `libusb`. | Rust, Cargo and a C compiler |
 
 On macOS, the Xcode Command Line Tools provide the linker and C compiler.
-Cargo builds the bundled copy of `libusb` only on the branches that use it.
+Cargo builds the bundled C library only on the `libusb` branch.
 
-Before you install the tool, run `git switch nusb` or `git switch libusb`
-in the project folder.
+For the default build, stay on `main`. To use the C library, run
+`git switch libusb` in the project folder before you install the tool.
 
 ## Camera requirements
 
