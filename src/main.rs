@@ -12,6 +12,7 @@ trait Camera {
     fn send(&mut self, command: Command) -> Result<(), String>;
     fn zoom(&mut self) -> Result<u16, String>;
     fn set_zoom(&mut self, value: u16) -> Result<(), String>;
+    fn reset_gimbal(&mut self) -> Result<(), String>;
 }
 
 const HELP: &str = "\
@@ -25,6 +26,7 @@ Usage: obsbot-tool <command> [value]
   lock       Ask AI tracking to acquire a subject
   unlock     Release the tracking target
   zoom [N]   Read zoom or set it to N percent of the range (0-100)
+  gimbal reset  Return to the camera's startup position
 
 Lock and unlock leave optical focus alone.";
 
@@ -34,6 +36,7 @@ enum Action {
     Status,
     Control(Command),
     Zoom(Option<u16>),
+    GimbalReset,
 }
 
 fn parse(args: &[&str]) -> Result<Action, &'static str> {
@@ -44,6 +47,7 @@ fn parse(args: &[&str]) -> Result<Action, &'static str> {
         ["sleep"] => Ok(Action::Control(Command::Sleep)),
         ["lock"] => Ok(Action::Control(Command::Lock)),
         ["unlock"] => Ok(Action::Control(Command::Unlock)),
+        ["gimbal", "reset"] => Ok(Action::GimbalReset),
         ["zoom"] => Ok(Action::Zoom(None)),
         ["zoom", value] => value
             .parse::<u16>()
@@ -87,6 +91,11 @@ fn run(camera: &mut impl Camera, action: Action) -> Result<String, String> {
         Action::Help => Ok(HELP.into()),
         Action::Status => Ok(camera.status()?.to_string()),
         Action::Control(command) => control(camera, command).map(|s| s.to_string()),
+        Action::GimbalReset => {
+            require_awake(camera.status()?)?;
+            camera.reset_gimbal()?;
+            Ok("gimbal=reset-requested".into())
+        }
         Action::Zoom(target) => {
             // A sleeping Tiny returns zero even when it will resume zoomed in.
             require_awake(camera.status()?)?;
@@ -159,6 +168,7 @@ mod tests {
         sent: Vec<Command>,
         zoom: u16,
         zoom_writes: Vec<u16>,
+        resets: usize,
     }
 
     impl Camera for FakeCamera {
@@ -180,6 +190,11 @@ mod tests {
         fn set_zoom(&mut self, value: u16) -> Result<(), String> {
             self.zoom_writes.push(value);
             self.zoom = value;
+            Ok(())
+        }
+
+        fn reset_gimbal(&mut self) -> Result<(), String> {
+            self.resets += 1;
             Ok(())
         }
     }
@@ -232,6 +247,18 @@ mod tests {
         let error = control(&mut camera, Command::Unlock).unwrap_err();
         assert!(error.contains("could not verify"));
         assert_eq!(camera.sent, [Command::Unlock]);
+    }
+
+    #[test]
+    fn reset_sends_one_request_only_when_awake() {
+        let mut camera = FakeCamera::default();
+        camera.readings.extend([reading(3, 0), reading(1, 0)]);
+        assert!(run(&mut camera, Action::GimbalReset).is_err());
+        assert_eq!(camera.resets, 0);
+        let reset = parse(&["gimbal", "reset"]).unwrap();
+        assert_eq!(run(&mut camera, reset).unwrap(), "gimbal=reset-requested");
+        assert_eq!(camera.resets, 1);
+        assert!(camera.sent.is_empty());
     }
 
     #[test]

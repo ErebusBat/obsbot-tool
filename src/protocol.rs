@@ -21,19 +21,28 @@ impl Command {
             Self::Lock => (0xe3, 0x3067, &[0]),
             Self::Unlock => (0xe3, 0x3066, &[]),
         };
-        let mut frame = [0; REPORT_SIZE];
-        let len = 12 + payload.len();
-        frame[0] = 0xaa;
-        frame[1..3].copy_from_slice(&(len as u16).to_be_bytes());
-        frame[3] = 0x10;
-        frame[9] = route;
-        frame[10..12].copy_from_slice(&command.to_be_bytes());
-        frame[12..len].copy_from_slice(payload);
-        // Both checksum bytes are still zero. USB padding is outside the frame.
-        let checksum = crc16(&frame[..len]);
-        frame[6..8].copy_from_slice(&checksum.to_be_bytes());
-        frame
+        v0_frame(route, command, payload)
     }
+}
+
+// Center's Reset Gimbal recalls the boot position. It has no status flag.
+pub fn gimbal_reset() -> Report {
+    v0_frame(0xe3, 0x303a, &[])
+}
+
+fn v0_frame(route: u8, command: u16, payload: &[u8]) -> Report {
+    let mut frame = [0; REPORT_SIZE];
+    let len = 12 + payload.len();
+    frame[0] = 0xaa;
+    frame[1..3].copy_from_slice(&(len as u16).to_be_bytes());
+    frame[3] = 0x10;
+    frame[9] = route;
+    frame[10..12].copy_from_slice(&command.to_be_bytes());
+    frame[12..len].copy_from_slice(payload);
+    // Both checksum bytes are still zero. USB padding is outside the frame.
+    let checksum = crc16(&frame[..len]);
+    frame[6..8].copy_from_slice(&checksum.to_be_bytes());
+    frame
 }
 
 fn crc16(bytes: &[u8]) -> u16 {
@@ -94,6 +103,16 @@ impl fmt::Display for Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_recalls_boot_position_with_no_payload() {
+        let report = gimbal_reset();
+        assert_eq!(
+            &report[..12],
+            &[0xaa, 0, 12, 0x10, 0, 0, 0x3e, 0x68, 0, 0xe3, 0x30, 0x3a]
+        );
+        assert_eq!(report[12..], [0; 48]);
+    }
 
     #[test]
     fn frames_match_independent_table_based_checksums_and_zero_padding() {

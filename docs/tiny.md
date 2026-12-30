@@ -1,6 +1,6 @@
 # OBSBOT Tiny USB controls
 
-The original Tiny accepts wake, sleep and AI target selection directly on
+The original Tiny accepts wake, sleep, AI tracking, zoom and gimbal controls on
 its USB VideoControl interface. The CLI needs only libusb. It never opens a
 stream, loads OBSBOT code, or changes Center preferences. Firmware management
 stays in OBSBOT Center. There is no arbitrary command or file upload interface.
@@ -134,6 +134,22 @@ Verified a change from 50 to 37 on the connected Tiny. An independent
 GET_CUR returned `25 00`. A sleeping Tiny returned zero for GET_CUR despite
 resuming at 50, so the CLI requires an awake camera for zoom.
 
+## Gimbal reset
+
+Main's ResetGimbal handler at `0x10009521c` calls
+`aiTrgGimbalBootPosR(false)` at `0x1b360`. For product 0, the V0 mapping
+gives route `e3`, command `303a` and an empty payload. Send the following
+prefix on selector 2 with zero padding to 60 bytes.
+
+```text
+aa 00 0c 10 00 00 3e 68 00 e3 30 3a
+```
+
+This recalls the camera's configured boot position. The hardware test
+returned zoom from 37 to 50. A reset can move the camera, and the normal
+status report has no verified completion flag for this operation. The CLI
+reports USB delivery and leaves the tracking setting alone.
+
 ## Additional controls
 
 These are candidates for a later change. Only the reads identified below
@@ -141,7 +157,6 @@ were tested. The CLI has no commands for these writes.
 
 | Feature | Center path and next implementation detail |
 | --- | --- |
-| Gimbal reset | Main `0x10009521c` calls `aiTrgGimbalBootPosR(false)` at `0x1b360`. The V0 mapping gives route `e3`, command `303a`, empty payload. This recalls the boot position. |
 | Recall preset | `aiTrgGimbalPresetR` at `0x21afc` dispatches product 0 to `cameraTrgGimbalPresetU` at `0x287f8`. Extension selector 7 takes `03 <preset-id>` padded to 60 bytes. Center's OSC slots are 0-2. Verify the stored preset ID before using a slot. |
 | Tracking style | Main `0x10009c708` through `0x10009c7b0` translates OSC 0/1/2 to SDK 1/0/2 in the direct device branch. `aiSetTrackingModeR` at `0x1b61c` yields route `e3`, command `3091`, one mode byte. Separate from acquiring a target. |
 | Pan and tilt | Main's directional handlers call `aiSetGimbalSpeedCtrlR` at `0x19cd4`. V0 uses route `e3`, command `3023`, byte `03` and three little-endian floats in argument order 3, 1, 2. Establish axis signs, speed limits and a reliable stop before adding movement. |

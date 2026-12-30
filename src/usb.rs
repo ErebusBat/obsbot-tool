@@ -88,6 +88,10 @@ impl crate::Camera for UsbCamera {
         self.write(0x0200, self.message_unit, &command.report())
     }
 
+    fn reset_gimbal(&mut self) -> Result<(), String> {
+        self.write(0x0200, self.message_unit, &crate::protocol::gimbal_reset())
+    }
+
     fn zoom(&mut self) -> Result<u16, String> {
         self.zoom_value(0x81)
     }

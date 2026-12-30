@@ -25,6 +25,7 @@ For a command on your PATH, run `cargo install --path . --locked`.
 | `obsbot-tool unlock` | Release the tracking target. |
 | `obsbot-tool zoom` | Read the current zoom level. |
 | `obsbot-tool zoom 50` | Set zoom halfway between the widest view (0) and maximum zoom (100). |
+| `obsbot-tool gimbal reset` | Recall the startup position, which can also change zoom. |
 
 Center calls this **AI Lock/Unlock**. It controls whom the camera follows.
 Both commands leave lens focus unchanged and require an awake camera.
@@ -34,9 +35,11 @@ While asleep, the camera can retain the old lock flag, so the CLI reports
 Zoom uses whole percentages of the supported range. Wake the camera before
 reading or setting zoom. A sleeping Tiny can report a misleading zero.
 
-Commands read the current state first and skip redundant writes. After a write,
-the CLI checks the reported state for about three seconds. Exit code 0 means
-the read succeeded or the requested state was observed. Code 1 means a device
+Power, tracking and zoom commands skip redundant writes and check the
+reported state for up to about three seconds. For gimbal reset, exit code 0
+means the camera accepted the USB request. Movement can continue after
+the command exits. Unlock tracking first to keep the camera from following
+a subject. Code 1 means a device
 or verification error and code 2 means invalid usage. If verification fails,
 check `status` before retrying. The command may have taken effect.
 
