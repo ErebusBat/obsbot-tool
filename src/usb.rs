@@ -4,7 +4,7 @@ use nusb::descriptors::ConfigurationDescriptor;
 use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient};
 use nusb::{Device, MaybeFuture};
 
-use crate::protocol::{Command, Preset, Report, Status};
+use crate::protocol::{Command, Framing, Preset, Report, Status};
 
 const TINY: (u16, u16) = (0x3564, 0xfef0);
 const MESSAGE_GUID: [u8; 16] = [
@@ -22,11 +22,19 @@ pub struct UsbCamera {
 }
 
 impl UsbCamera {
-    pub fn open() -> Result<Self, String> {
-        let mut matches = nusb::list_devices()
+    fn devices() -> Result<impl Iterator<Item = nusb::DeviceInfo>, String> {
+        Ok(nusb::list_devices()
             .wait()
             .map_err(|e| format!("Cannot enumerate USB devices ({e})"))?
-            .filter(|dev| (dev.vendor_id(), dev.product_id()) == TINY);
+            .filter(|dev| (dev.vendor_id(), dev.product_id()) == TINY))
+    }
+
+    pub fn connected() -> Result<bool, String> {
+        Ok(Self::devices()?.next().is_some())
+    }
+
+    pub fn open() -> Result<Self, String> {
+        let mut matches = Self::devices()?;
         let device = matches
             .next()
             .ok_or("No original OBSBOT Tiny (3564:fef0) found")?;
@@ -107,6 +115,10 @@ impl crate::Camera for UsbCamera {
 
     fn send(&mut self, command: Command) -> Result<(), String> {
         self.write_v0(command.report(self.sequence))
+    }
+
+    fn set_framing(&mut self, mode: Framing) -> Result<(), String> {
+        self.write_v0(mode.report(self.sequence))
     }
 
     fn reset_gimbal(&mut self) -> Result<(), String> {
