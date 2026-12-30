@@ -121,6 +121,19 @@ packet fixtures and tests in Git are usable without that checkpoint.
 | How are IDs translated? | `sendMsgAsync` at `0x5b18c` calls `convFrmPacketToV0` at `0x3e600`. Map initialization at `0x43188` uses data at `0xf73a4`, `0xf740c`, `0xf7444` and `0xf746c`. Host 11 maps to 14. Camera ID 2 maps to `3c2`, AI IDs 14/15 to `066`/`067`. |
 | Which checksum? | `frmHeaderProcessForSendV0` at `0x3ded8` swaps fields and calls `calc_crc16` at `0xbb91c` with seed zero. Its internal complement and tables at `0xfc380` and `0xfc480` give the algorithm above. |
 
+## Absolute zoom
+
+Center's `cameraSetZoomAbsoluteR` at `0x27e7c` uses `uvcZoomAbsoluteSet`
+at `0x47470`. Use the VideoControl input terminal of type `0201` (camera),
+here ID 1. Selector `0b` uses two little-endian bytes. For this interface
+`wIndex=0100`, `wValue=0b00`. GET_MIN, GET_MAX and GET_RES (requests
+`82`, `83`, `84`) returned 0, 100 and 1. The CLI checks these before a
+write, sends SET_CUR and polls GET_CUR on the same control.
+
+Verified a change from 50 to 37 on the connected Tiny. An independent
+GET_CUR returned `25 00`. A sleeping Tiny returned zero for GET_CUR despite
+resuming at 50, so the CLI requires an awake camera for zoom.
+
 ## Additional controls
 
 These are candidates for a later change. Only the reads identified below
@@ -128,7 +141,6 @@ were tested. The CLI has no commands for these writes.
 
 | Feature | Center path and next implementation detail |
 | --- | --- |
-| Absolute zoom | `cameraSetZoomAbsoluteR` at `0x27e7c` uses `uvcZoomAbsoluteSet` at `0x47470`. Camera terminal 1, selector `0b`, two little-endian bytes. GET_MIN, GET_MAX and GET_RES returned 0, 100 and 1 on this camera. Query ranges per device. |
 | Gimbal reset | Main `0x10009521c` calls `aiTrgGimbalBootPosR(false)` at `0x1b360`. The V0 mapping gives route `e3`, command `303a`, empty payload. This recalls the boot position. |
 | Recall preset | `aiTrgGimbalPresetR` at `0x21afc` dispatches product 0 to `cameraTrgGimbalPresetU` at `0x287f8`. Extension selector 7 takes `03 <preset-id>` padded to 60 bytes. Center's OSC slots are 0-2. Verify the stored preset ID before using a slot. |
 | Tracking style | Main `0x10009c708` through `0x10009c7b0` translates OSC 0/1/2 to SDK 1/0/2 in the direct device branch. `aiSetTrackingModeR` at `0x1b61c` yields route `e3`, command `3091`, one mode byte. Separate from acquiring a target. |
