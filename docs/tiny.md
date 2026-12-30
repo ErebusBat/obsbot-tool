@@ -56,9 +56,9 @@ except the byte count.
 The status response is a plain report, separate from the command format.
 Read byte 9 for power (1 awake, 3 asleep) and byte 0 for AI tracking (0 off,
 1 on when awake). Check the transfer length before interpreting either.
-A completed SET_CUR only confirms USB delivery. Read back status until the
-requested state appears. The CLI polls every 100 ms for about three seconds
-and sends at most one command per invocation.
+A completed SET_CUR only confirms USB delivery. For power and tracking the
+CLI polls status every 100 ms for up to about three seconds to confirm the
+requested change. It sends at most one command per invocation.
 
 ### Command encoding
 
@@ -150,6 +150,39 @@ returned zoom from 37 to 50. A reset can move the camera, and the normal
 status report has no verified completion flag for this operation. The CLI
 reports USB delivery and leaves the tracking setting alone.
 
+## Preset recall
+
+The CLI displays slots 1-3. Center uses IDs 0-2 on the wire. In Main,
+`0x1000996f8` bounds the OSC index and `0x100099b74` adds one for display.
+In libdev, `aiTrgGimbalPresetR` at `0x21afc` dispatches product 0 to
+`cameraTrgGimbalPresetU` at `0x287f8`.
+
+Both operations use the OBSBOT message unit, selector 7 (`wValue=0700`,
+`wIndex=0200` on this device), and 60 bytes. No V0 header is used here.
+
+- **List** uses GET_CUR directly. On this Tiny the first byte is a count
+  from 0 to 3, followed by nine-byte records. Each record starts with the
+  zero-based ID. The observed order was 0, 2, 1. Check IDs for duplicates
+  and range, then sort for display. Never infer a slot from record order.
+- **Recall** checks that the ID exists and sends SET_CUR with
+  `03 <id>` followed by 58 zero bytes. No create, overwrite or delete
+  operation is needed. The command returns after USB delivery.
+
+The list layout is derived from the connected camera. The single-preset
+query in `cameraGetGimbalPresetU` at `0x28658` expects an `aa 01`
+response. This unit returned the packed list instead, including while
+asleep. The CLI only reads the list and rejects unknown formats.
+The supplemental REA checkpoint is local at
+`.rea/center-2.0.13-597-presets.json`.
+
+With tracking unlocked, the hardware test recalled slots 3, 1 and 2 and
+then reset the gimbal. Independent UVC reads of zoom and pan/tilt (camera
+terminal selectors `0b` and `0d`) showed zoom values 0, 50 and 50 and
+different pan/tilt readings for each preset. These are test observations,
+not expected values for other users' presets. The original sleep, tracking
+and zoom settings were restored. The saved preset list matched byte for
+byte. The exact initial physical angle was not verified.
+
 ## Additional controls
 
 These are candidates for a later change. Only the reads identified below
@@ -157,7 +190,6 @@ were tested. The CLI has no commands for these writes.
 
 | Feature | Center path and next implementation detail |
 | --- | --- |
-| Recall preset | `aiTrgGimbalPresetR` at `0x21afc` dispatches product 0 to `cameraTrgGimbalPresetU` at `0x287f8`. Extension selector 7 takes `03 <preset-id>` padded to 60 bytes. Center's OSC slots are 0-2. Verify the stored preset ID before using a slot. |
 | Tracking style | Main `0x10009c708` through `0x10009c7b0` translates OSC 0/1/2 to SDK 1/0/2 in the direct device branch. `aiSetTrackingModeR` at `0x1b61c` yields route `e3`, command `3091`, one mode byte. Separate from acquiring a target. |
 | Pan and tilt | Main's directional handlers call `aiSetGimbalSpeedCtrlR` at `0x19cd4`. V0 uses route `e3`, command `3023`, byte `03` and three little-endian floats in argument order 3, 1, 2. Establish axis signs, speed limits and a reliable stop before adding movement. |
 | Mirror and idle timer | `cameraSetImageFlipHorizonU` at `0x2aea8` and `cameraSetSuspendTimeU` at `0x2af58` use extension selector 6 for writes. Prefixes are `14 01 <bool>` and `0b 02 <u16-le>`, padded to 60 bytes. Timer units and persistence need verification. |

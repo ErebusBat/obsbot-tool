@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use rusb::{DeviceHandle, GlobalContext};
 
-use crate::protocol::{Command, Report, Status};
+use crate::protocol::{Command, Preset, Report, Status};
 
 const TINY: (u16, u16) = (0x3564, 0xfef0);
 const MESSAGE_GUID: [u8; 16] = [
@@ -10,6 +10,7 @@ const MESSAGE_GUID: [u8; 16] = [
 ];
 const TIMEOUT: Duration = Duration::from_millis(750);
 const ZOOM_ABSOLUTE: u16 = 0x0b00;
+const PRESETS: u16 = 0x0700;
 
 pub struct UsbCamera {
     handle: DeviceHandle<GlobalContext>,
@@ -90,6 +91,14 @@ impl crate::Camera for UsbCamera {
 
     fn reset_gimbal(&mut self) -> Result<(), String> {
         self.write(0x0200, self.message_unit, &crate::protocol::gimbal_reset())
+    }
+
+    fn presets(&mut self) -> Result<Vec<Preset>, String> {
+        Preset::saved(&self.read(0x81, PRESETS, self.message_unit)?)
+    }
+
+    fn recall(&mut self, preset: Preset) -> Result<(), String> {
+        self.write(PRESETS, self.message_unit, &preset.recall_report())
     }
 
     fn zoom(&mut self) -> Result<u16, String> {

@@ -26,8 +26,10 @@ For a command on your PATH, run `cargo install --path . --locked`.
 | `obsbot-tool zoom` | Read the current zoom level. |
 | `obsbot-tool zoom 50` | Set zoom halfway between the widest view (0) and maximum zoom (100). |
 | `obsbot-tool gimbal reset` | Recall the startup position, which can also change zoom. |
+| `obsbot-tool preset list` | List saved slots, even while the camera sleeps. |
+| `obsbot-tool preset recall 2` | Recall Center's second saved position. `preset 2` works too. |
 
-Center calls this **AI Lock/Unlock**. It controls whom the camera follows.
+Center's **AI Lock/Unlock** controls whom the camera follows.
 Both commands leave lens focus unchanged and require an awake camera.
 While asleep, the camera can retain the old lock flag, so the CLI reports
 `tracking=inactive`.
@@ -35,20 +37,24 @@ While asleep, the camera can retain the old lock flag, so the CLI reports
 Zoom uses whole percentages of the supported range. Wake the camera before
 reading or setting zoom. A sleeping Tiny can report a misleading zero.
 
+Gimbal reset and preset recall require an awake camera. The CLI uses
+Center's slot numbers 1, 2 and 3. It checks for a saved position before
+recall and never creates, replaces or deletes presets. To keep a steady
+frame, run `unlock` before moving the camera.
+
 Power, tracking and zoom commands skip redundant writes and check the
-reported state for up to about three seconds. For gimbal reset, exit code 0
-means the camera accepted the USB request. Movement can continue after
-the command exits. Unlock tracking first to keep the camera from following
-a subject. Code 1 means a device
-or verification error and code 2 means invalid usage. If verification fails,
-check `status` before retrying. The command may have taken effect.
+reported state for up to about three seconds. For gimbal reset and preset
+recall, exit code 0 means the camera accepted the USB request. Movement can
+continue after the command exits. Code 1 means a device or verification
+error and code 2 means invalid usage. If verification fails, check `status`
+or `zoom` before retrying. The command may have taken effect.
 
 ## Verification
 
-Verified power, tracking and zoom by USB readback on an original Tiny with OBSBOT
-Center running on Apple silicon. The test restored the initial sleep and
-tracking state. Other models are excluded, and the tool refuses to choose
-between multiple Tiny cameras.
+Tested power, tracking, zoom, gimbal reset and all three preset slots on an
+original Tiny with OBSBOT Center running on Apple silicon. The saved preset
+data was unchanged. Other models are excluded, and the tool refuses to
+choose between multiple Tiny cameras.
 
 Run `cargo test --locked` without hardware. See the [protocol notes](docs/tiny.md)
 for the REA findings, additional controls and hardware test results.

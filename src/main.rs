@@ -4,7 +4,7 @@ mod usb;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use protocol::{Command, Status};
+use protocol::{Command, Preset, Status};
 use usb::UsbCamera;
 
 trait Camera {
@@ -13,20 +13,24 @@ trait Camera {
     fn zoom(&mut self) -> Result<u16, String>;
     fn set_zoom(&mut self, value: u16) -> Result<(), String>;
     fn reset_gimbal(&mut self) -> Result<(), String>;
+    fn presets(&mut self) -> Result<Vec<Preset>, String>;
+    fn recall(&mut self, preset: Preset) -> Result<(), String>;
 }
 
 const HELP: &str = "\
 Control one original OBSBOT Tiny over USB.
 
-Usage: obsbot-tool <command> [value]
+Usage: obsbot-tool <command> [arguments]
 
-  status     Read power and AI tracking state
-  activate   Wake the camera (alias: wake)
-  sleep      Put the camera to sleep
-  lock       Ask AI tracking to acquire a subject
-  unlock     Release the tracking target
-  zoom [N]   Read zoom or set it to N percent of the range (0-100)
-  gimbal reset  Return to the camera's startup position
+  status            Read power and AI tracking state
+  activate          Wake the camera (alias: wake)
+  sleep             Put the camera to sleep
+  lock              Ask AI tracking to acquire a subject
+  unlock            Release the tracking target
+  zoom [N]          Read zoom or set it to N percent of the range (0-100)
+  gimbal reset      Return to the camera's startup position
+  preset list       List saved slots without moving the camera
+  preset recall N   Recall saved slot 1, 2 or 3 (also: preset N)
 
 Lock and unlock leave optical focus alone.";
 
@@ -37,6 +41,8 @@ enum Action {
     Control(Command),
     Zoom(Option<u16>),
     GimbalReset,
+    PresetList,
+    Recall(Preset),
 }
 
 fn parse(args: &[&str]) -> Result<Action, &'static str> {
@@ -48,6 +54,13 @@ fn parse(args: &[&str]) -> Result<Action, &'static str> {
         ["lock"] => Ok(Action::Control(Command::Lock)),
         ["unlock"] => Ok(Action::Control(Command::Unlock)),
         ["gimbal", "reset"] => Ok(Action::GimbalReset),
+        ["preset", "list"] => Ok(Action::PresetList),
+        ["preset", "recall", slot] | ["preset", slot] => slot
+            .parse()
+            .ok()
+            .and_then(Preset::from_slot)
+            .map(Action::Recall)
+            .ok_or("Choose preset 1, 2 or 3."),
         ["zoom"] => Ok(Action::Zoom(None)),
         ["zoom", value] => value
             .parse::<u16>()
@@ -95,6 +108,28 @@ fn run(camera: &mut impl Camera, action: Action) -> Result<String, String> {
             require_awake(camera.status()?)?;
             camera.reset_gimbal()?;
             Ok("gimbal=reset-requested".into())
+        }
+        Action::PresetList => {
+            let slots: Vec<_> = camera
+                .presets()?
+                .into_iter()
+                .map(|preset| preset.slot().to_string())
+                .collect();
+            if slots.is_empty() {
+                return Ok("presets=none".into());
+            }
+            Ok(format!("presets={}", slots.join(",")))
+        }
+        Action::Recall(preset) => {
+            require_awake(camera.status()?)?;
+            let slot = preset.slot();
+            if !camera.presets()?.contains(&preset) {
+                return Err(format!(
+                    "Preset {slot} is empty. Save it in OBSBOT Center first."
+                ));
+            }
+            camera.recall(preset)?;
+            Ok(format!("preset={slot} recall=requested"))
         }
         Action::Zoom(target) => {
             // A sleeping Tiny returns zero even when it will resume zoomed in.
@@ -169,6 +204,8 @@ mod tests {
         zoom: u16,
         zoom_writes: Vec<u16>,
         resets: usize,
+        saved: Vec<Preset>,
+        recalls: Vec<Preset>,
     }
 
     impl Camera for FakeCamera {
@@ -195,6 +232,15 @@ mod tests {
 
         fn reset_gimbal(&mut self) -> Result<(), String> {
             self.resets += 1;
+            Ok(())
+        }
+
+        fn presets(&mut self) -> Result<Vec<Preset>, String> {
+            Ok(self.saved.clone())
+        }
+
+        fn recall(&mut self, preset: Preset) -> Result<(), String> {
+            self.recalls.push(preset);
             Ok(())
         }
     }
@@ -247,6 +293,31 @@ mod tests {
         let error = control(&mut camera, Command::Unlock).unwrap_err();
         assert!(error.contains("could not verify"));
         assert_eq!(camera.sent, [Command::Unlock]);
+    }
+
+    #[test]
+    fn recall_rejects_empty_slots_and_never_wakes_the_camera() {
+        let mut camera = FakeCamera::default();
+        camera
+            .readings
+            .extend([reading(3, 0), reading(1, 0), reading(1, 0)]);
+        let third = Preset::from_slot(3).unwrap();
+        camera.saved.push(third);
+        assert_eq!(run(&mut camera, Action::PresetList).unwrap(), "presets=3");
+        assert!(run(&mut camera, Action::Recall(third)).is_err());
+        assert!(
+            run(&mut camera, parse(&["preset", "2"]).unwrap())
+                .unwrap_err()
+                .contains("empty")
+        );
+        assert!(camera.recalls.is_empty());
+        assert_eq!(parse(&["preset", "3"]), parse(&["preset", "recall", "3"]));
+        run(&mut camera, parse(&["preset", "recall", "3"]).unwrap()).unwrap();
+        assert_eq!(camera.recalls, [third]);
+        assert!(camera.sent.is_empty());
+        for invalid in ["0", "4", "-1", "save", "delete"] {
+            assert!(parse(&["preset", invalid]).is_err());
+        }
     }
 
     #[test]

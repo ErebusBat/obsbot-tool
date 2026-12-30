@@ -30,6 +30,47 @@ pub fn gimbal_reset() -> Report {
     v0_frame(0xe3, 0x303a, &[])
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Preset(u8);
+
+impl Preset {
+    pub fn from_slot(slot: u8) -> Option<Self> {
+        match slot {
+            1..=3 => Some(Self(slot - 1)),
+            _ => None,
+        }
+    }
+
+    pub fn slot(self) -> u8 {
+        self.0 + 1
+    }
+
+    // The original Tiny returns a count and nine-byte records, in storage
+    // order. The first byte of each record identifies the slot.
+    pub fn saved(report: &Report) -> Result<Vec<Self>, String> {
+        let count = usize::from(report[0]);
+        if count > 3 {
+            return Err("Unrecognized Tiny preset list".into());
+        }
+        let mut saved = Vec::with_capacity(count);
+        for record in report[1..].chunks_exact(9).take(count) {
+            let id = record[0];
+            if id > 2 || saved.contains(&Self(id)) {
+                return Err("Invalid or duplicate Tiny preset ID".into());
+            }
+            saved.push(Self(id));
+        }
+        saved.sort_unstable();
+        Ok(saved)
+    }
+
+    pub fn recall_report(self) -> Report {
+        let mut report = [0; REPORT_SIZE];
+        report[..2].copy_from_slice(&[0x03, self.0]);
+        report
+    }
+}
+
 fn v0_frame(route: u8, command: u16, payload: &[u8]) -> Report {
     let mut frame = [0; REPORT_SIZE];
     let len = 12 + payload.len();
@@ -103,6 +144,37 @@ impl fmt::Display for Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preset_slots_are_one_based_and_independent_of_storage_order() {
+        let mut report = [0; REPORT_SIZE];
+        report[0] = 2;
+        report[1] = 2;
+        report[10] = 0;
+        let saved = Preset::saved(&report).unwrap();
+        assert_eq!(saved, [Preset(0), Preset(2)]);
+        for slot in 1..=3 {
+            let preset = Preset::from_slot(slot).unwrap();
+            assert_eq!(preset.slot(), slot);
+            let data = preset.recall_report();
+            assert_eq!(data[..2], [3, slot - 1]);
+            assert_eq!(data[2..], [0; 58]);
+        }
+        assert_eq!(Preset::from_slot(0), None);
+        assert_eq!(Preset::from_slot(4), None);
+    }
+
+    #[test]
+    fn malformed_preset_lists_are_rejected() {
+        let mut report = [0; REPORT_SIZE];
+        assert!(Preset::saved(&report).unwrap().is_empty());
+        report[0] = 2;
+        assert!(Preset::saved(&report).is_err());
+        report[10] = 3;
+        assert!(Preset::saved(&report).is_err());
+        report[0] = 0xaa;
+        assert!(Preset::saved(&report).is_err());
+    }
 
     #[test]
     fn reset_recalls_boot_position_with_no_payload() {
