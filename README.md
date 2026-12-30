@@ -13,15 +13,28 @@ obsbot-tool preset 2
 The camera wakes if necessary and moves to your saved position.
 When the call ends, put the camera to sleep with `obsbot-tool sleep`.
 
-## What you need
+## Choose a branch
 
-- **One original OBSBOT Tiny** (USB ID `3564:fef0`). The tool supports only
-  this model. It stops if it finds more than one Tiny.
-- **Rust and Cargo** to build the tool. On macOS, the Xcode Command Line
-  Tools provide the linker.
+Both branches support the same camera commands. The default branch
+(`main`) currently uses `libusb`.
 
-The tool uses the Rust library `nusb` to talk directly to the camera over
-USB. You can build and run it without `libusb` or a background service.
+| Branch | USB library | Build requirements |
+| --- | --- | --- |
+| [`nusb`](https://github.com/ErebusBat/obsbot-tool/tree/nusb) | `nusb` uses Rust to access USB without `libusb`. | Rust and Cargo |
+| [`libusb`](https://github.com/ErebusBat/obsbot-tool/tree/libusb) | `rusb` calls the C library `libusb`. | Rust, Cargo and a C compiler |
+
+On macOS, the Xcode Command Line Tools provide the linker and C compiler.
+Cargo builds the bundled copy of `libusb` only on the branches that use it.
+
+Before you install the tool, run `git switch nusb` or `git switch libusb`
+in the project folder.
+
+## Camera requirements
+
+Connect one **original OBSBOT Tiny** (USB ID `3564:fef0`). The tool supports
+only this model. It stops if it finds more than one Tiny.
+
+The tool talks directly to the camera over USB without a background service.
 It never captures video or audio. Your OBSBOT Center settings stay the same.
 Use OBSBOT Center for firmware updates.
 
