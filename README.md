@@ -1,1 +1,46 @@
 # obsbot-tool
+
+Control one original OBSBOT Tiny (`3564:fef0`) directly over USB. The tool
+uses no video or audio stream, background service, or OBSBOT Center settings.
+Use OBSBOT Center for all firmware updates.
+
+## Quick start
+
+Build with Rust and a C compiler (Xcode Command Line Tools on macOS).
+Cargo builds libusb from source.
+
+```sh
+cargo build --release --locked
+./target/release/obsbot-tool status
+```
+
+For a command on your PATH, run `cargo install --path . --locked`.
+
+| Command | Effect |
+| --- | --- |
+| `obsbot-tool status` | Read power and tracking, e.g. `power=awake tracking=locked` |
+| `obsbot-tool activate` | Wake the camera. `wake` is an alias. |
+| `obsbot-tool sleep` | Put the camera to sleep. |
+| `obsbot-tool lock` | Acquire a subject for AI tracking. Keep the subject in view. |
+| `obsbot-tool unlock` | Release the tracking target. |
+
+Center calls this **AI Lock/Unlock**. It controls whom the camera follows.
+Both commands leave lens focus unchanged and require an awake camera.
+While asleep, the camera can retain the old lock flag, so the CLI reports
+`tracking=inactive`.
+
+Commands read the current state first and skip redundant writes. After a write,
+the CLI checks the reported state for about three seconds. Exit code 0 means
+the read succeeded or the requested state was observed. Code 1 means a device
+or verification error and code 2 means invalid usage. If verification fails,
+check `status` before retrying. The command may have taken effect.
+
+## Verification
+
+Verified all four commands by USB readback on an original Tiny with OBSBOT
+Center running on Apple silicon. The test restored the initial sleep and
+tracking state. Other models are excluded, and the tool refuses to choose
+between multiple Tiny cameras.
+
+Run `cargo test --locked` without hardware. See the [protocol notes](docs/tiny.md)
+for the REA findings, additional controls and hardware test results.

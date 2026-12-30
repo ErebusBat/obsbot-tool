@@ -1,0 +1,9 @@
+[package]
+name = "obsbot-tool"
+version = "0.1.0"
+edition = "2024"
+description = "Control sleep and AI tracking on the original OBSBOT Tiny over USB"
+publish = false
+
+[dependencies]
+rusb = { version = "0.9.4", features = ["vendored"] }

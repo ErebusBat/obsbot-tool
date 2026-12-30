@@ -1,0 +1,150 @@
+# OBSBOT Tiny USB controls
+
+The original Tiny accepts wake, sleep and AI target selection directly on
+its USB VideoControl interface. The CLI needs only libusb. It never opens a
+stream, loads OBSBOT code, or changes Center preferences. Firmware management
+stays in OBSBOT Center. There is no arbitrary command or file upload interface.
+
+## What worked on hardware
+
+On 2026-12-30 an original Tiny (`3564:fef0`, `bcdDevice=0409`) was connected
+to an Apple silicon Mac. OBSBOT Center was running with OSC disabled. The
+release binary ran these commands in order. A separate libusb reader checked
+the raw reports. Times are from one run and include polling.
+
+| Step | Status byte 9 | Status byte 0 | CLI result | Elapsed |
+| --- | --- | --- | --- | --- |
+| Initial read | 3 | 1 | asleep, tracking inactive | |
+| `activate` | 1 | 1 | awake, locked | 1.77 s |
+| `unlock` | 1 | 0 | awake, unlocked | 0.12 s |
+| `lock` | 1 | 1 | awake, locked | 0.11 s |
+| `sleep` | 3 | 1 | asleep, tracking inactive | 0.73 s |
+
+All 60 bytes after the test matched the initial report. No video or audio
+was acquired. This confirms reported state, not optical sharpness, tracking
+quality, or the identity of a subject. Byte 0 can stay set while asleep.
+The CLI gates tracking operations on awake state and treats unrecognized
+values as unknown. Every write above used sequence zero in a fresh process.
+
+To repeat the test, choose a time when physical movement is OK. Start with
+`status`, wake if necessary, note the awake lock state, change tracking,
+restore it, and restore power last. Check `status` again. A sleeping camera
+does not expose its previous tracking state in the CLI until it wakes.
+
+## USB transport
+
+Find the active configuration's VideoControl interface (class `0e`,
+subclass `01`). Walk its class-specific descriptors by length. Match an
+extension unit (type `24`, subtype `06`) by the 16 bytes starting at offset 4,
+in USB byte order.
+
+```text
+91 72 1e 9a 43 68 83 46 6d 92 39 bc 79 06 ee 49
+```
+
+Offset 3 gives the unit ID. This Tiny has two extension units. The one
+with this GUID is unit 2 on interface 0. Use endpoint zero without claiming
+the video interface or detaching its driver. For both requests,
+`wIndex = (unit << 8) | interface`, here `0x0200`. All fields below are hex
+except the byte count.
+
+| Purpose | bmRequestType | bRequest | wValue | Data bytes |
+| --- | --- | --- | --- | --- |
+| Read status | a1 | 81 GET_CUR | 0600 | 60 |
+| Send V0 command | 21 | 01 SET_CUR | 0200 | 60 |
+
+The status response is a plain report, separate from the command format.
+Read byte 9 for power (1 awake, 3 asleep) and byte 0 for AI tracking (0 off,
+1 on when awake). Check the transfer length before interpreting either.
+A completed SET_CUR only confirms USB delivery. Read back status until the
+requested state appears. The CLI polls every 100 ms for about three seconds
+and sends at most one command per invocation.
+
+### Command encoding
+
+Each row is the complete meaningful prefix for sequence zero. Append zeros
+to 60 bytes. These bytes are derived from the app and its checksum tables,
+then validated by the hardware transitions above. They are also fixtures in
+[the Rust encoder tests](../src/protocol.rs).
+
+| Command | Hex bytes |
+| --- | --- |
+| Activate | `aa 00 0e 10 00 00 7d 9a 00 e1 13 c2 01 01` |
+| Sleep | `aa 00 0e 10 00 00 bc 1b 00 e1 13 c2 01 03` |
+| Lock | `aa 00 0d 10 00 00 3d 43 00 e3 30 67 00` |
+| Unlock | `aa 00 0c 10 00 00 07 68 00 e3 30 66` |
+
+| Offset | Meaning for these V0 commands |
+| --- | --- |
+| 0 | Marker `aa` |
+| 1-2 | Big-endian length, 12-byte header plus payload |
+| 3 | Asynchronous command flags `10` |
+| 4-5 | Big-endian sequence. Center starts at zero and increments per message. |
+| 6-7 | Big-endian CRC-16, initially zero |
+| 8 | Zero for this V0 path |
+| 9 | Route. High nibble `e` is the host. Low nibble 1 is camera, 3 is AI. |
+| 10-11 | Big-endian command. High four bits select the set, low twelve the ID. |
+| 12 onward | Power uses `01` then the desired state. Lock takes one zero byte. Unlock has no payload. |
+
+For CRC-16 start with `ffff`, XOR each byte into the low octet and shift
+right eight times, XORing `a001` when the shifted-out bit is one. Complement
+the 16-bit result. Include the header with a zero checksum and the payload.
+Exclude trailing USB padding. The expected checksums in the tests were
+calculated separately using the two 256-byte lookup tables in libdev.
+
+## Where the meanings come from
+
+OBSBOT Center 2.0.13 build 597, arm64, bundle ID `com.obsbot.OBSBOT_Center`.
+Paths below are relative to `/Applications/OBSBOT_Center.app/Contents`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `MacOS/OBSBOT_Main` | `5183ec50f2af4813382a2e720fbdd65706620eeae22972f9bc4059f332d0ce9c` |
+| `Frameworks/libdev.dylib` | `f4a66a70a20de78664deb8c96870bc77cd091819c7449beed36431a4a7d48fc2` |
+
+The following are unslid arm64 addresses in this build. Use symbol names
+when comparing other builds. REA 7.1.0 with Ghidra 12.2 supplied library
+pseudocode and table bytes. Apple `otool -tvV` supplied the main executable's
+call sites and cross-checks for compiler-generated argument handling.
+The [evidence index](rea-evidence.tsv) maps addresses to full REA IDs.
+The local, ignored `.rea/center-2.0.13-597.json` checkpoint can be opened
+with REA's `import_evidence_bundle` on the analysis machine. The findings,
+packet fixtures and tests in Git are usable without that checkpoint.
+
+| Question | Evidence and interpretation |
+| --- | --- |
+| Which model and frame version? | libdev `getProductTypeById` at `0x162e0` maps this VID/PID to product 0. The constructor at `0x1587c` assigns protocol 0. Center also uses V3 on other models. Do not extend the USB ID list based on branding. |
+| Where is the control unit? | `openUvc` at `0x16b14` matches `kUvcExtMsgUuid` at `0x12a6e8`. `uvcExtGet` at `0x5b69c`, `txMsg` at `0x5c348` and USB helpers at `0x465c4` and `0x46648` establish the two requests. |
+| How does Center wake the Tiny? | Main's `WakeSleep` handler at `0x100094d24` through `0x100094db0` maps OSC 1 to device state 1 and OSC 0 to 3. In libdev `cameraSetDevRunStatusR` at `0x2a5e4` takes the V0 two-byte payload branch. |
+| What does lock mean? | `Resources/locale/en-US.ini` names `Hotkeys.AiLock` and separate image focus controls. Main's `ToggleAILock` handler at `0x100099090` through `0x100099230` passes a boolean to libdev `aiSetTargetSelectR` at `0x19104`. True and false select distinct commands. |
+| How is status decoded? | `cameraGetCameraStatusU` at `0x2a6e4` reads selector 6. Main's product 0 branch in `onCameraStatusRefreshed` at `0x1002b1350` checks byte 9 at `0x1002b1398`. Byte 0 at `0x1002b1540` controls the Tap Lock / Tap Unlock labels. `sendAiTrackingInfo` also reads byte 0 at `0x100090634`. |
+| How are IDs translated? | `sendMsgAsync` at `0x5b18c` calls `convFrmPacketToV0` at `0x3e600`. Map initialization at `0x43188` uses data at `0xf73a4`, `0xf740c`, `0xf7444` and `0xf746c`. Host 11 maps to 14. Camera ID 2 maps to `3c2`, AI IDs 14/15 to `066`/`067`. |
+| Which checksum? | `frmHeaderProcessForSendV0` at `0x3ded8` swaps fields and calls `calc_crc16` at `0xbb91c` with seed zero. Its internal complement and tables at `0xfc380` and `0xfc480` give the algorithm above. |
+
+## Additional controls
+
+These are candidates for a later change. Only the reads identified below
+were tested. The CLI has no commands for these writes.
+
+| Feature | Center path and next implementation detail |
+| --- | --- |
+| Absolute zoom | `cameraSetZoomAbsoluteR` at `0x27e7c` uses `uvcZoomAbsoluteSet` at `0x47470`. Camera terminal 1, selector `0b`, two little-endian bytes. GET_MIN, GET_MAX and GET_RES returned 0, 100 and 1 on this camera. Query ranges per device. |
+| Gimbal reset | Main `0x10009521c` calls `aiTrgGimbalBootPosR(false)` at `0x1b360`. The V0 mapping gives route `e3`, command `303a`, empty payload. This recalls the boot position. |
+| Recall preset | `aiTrgGimbalPresetR` at `0x21afc` dispatches product 0 to `cameraTrgGimbalPresetU` at `0x287f8`. Extension selector 7 takes `03 <preset-id>` padded to 60 bytes. Center's OSC slots are 0-2. Verify the stored preset ID before using a slot. |
+| Tracking style | Main `0x10009c708` through `0x10009c7b0` translates OSC 0/1/2 to SDK 1/0/2 in the direct device branch. `aiSetTrackingModeR` at `0x1b61c` yields route `e3`, command `3091`, one mode byte. Separate from acquiring a target. |
+| Pan and tilt | Main's directional handlers call `aiSetGimbalSpeedCtrlR` at `0x19cd4`. V0 uses route `e3`, command `3023`, byte `03` and three little-endian floats in argument order 3, 1, 2. Establish axis signs, speed limits and a reliable stop before adding movement. |
+| Mirror and idle timer | `cameraSetImageFlipHorizonU` at `0x2aea8` and `cameraSetSuspendTimeU` at `0x2af58` use extension selector 6 for writes. Prefixes are `14 01 <bool>` and `0b 02 <u16-le>`, padded to 60 bytes. Timer units and persistence need verification. |
+| Lens focus | Main `0x1000a086c` calls `cameraSetFocusAbsolute` at `0x36990`, which uses `uvcFocusAbsoluteSet` at `0x470a0`. Terminal 1, selector `08` for auto (one byte) and `06` for absolute (two bytes). Reads returned auto 1 and range 0-100 in steps of 1. The camera terminal bitmap `1a 1e 00` omits the focus bits. Successful reads alone do not prove a movable lens or working focus writes. |
+
+### Center's optional OSC interface
+
+The app also ships zlib-compressed TouchOSC XML examples under
+`Resources/touchosc`. Its OSC address strings and the
+[vendor reference](https://www.obsbot.com/explore/obsbot-center/osc)
+agree on the core commands. With Center running and OSC enabled,
+`/OBSBOT/WebCam/General/WakeSleep` accepts 1 for wake and 0 for sleep.
+`/OBSBOT/WebCam/Tiny/ToggleAILock` accepts 1 for lock and 0 for unlock.
+An optional leading integer selects a zero-based device index. The current
+device is the default. See rows 8, 14, 47 and 77-78 in the
+[Center OSC command reference](https://resource-cdn.obsbothk.com/download/obsbot-tail-2/osc/obsbot_center_osc_definition20260508.xlsx).
+OSC was left disabled and untested. The direct USB CLI has no OSC dependency.
