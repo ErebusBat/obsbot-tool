@@ -1,79 +1,134 @@
 # obsbot-tool
 
-Control one original OBSBOT Tiny (`3564:fef0`) directly over USB. The tool
-uses no video or audio stream, background service, or OBSBOT Center settings.
-Use OBSBOT Center for all firmware updates.
+We built `obsbot-tool` so you can get your OBSBOT Tiny ready for a meeting
+without opening OBSBOT Center.
 
-## Quick start
+Say you saved your usual desk view as preset 2. Before you join the call,
+run this command in your terminal.
 
-Build with Rust and a C compiler (Xcode Command Line Tools on macOS).
-Cargo builds libusb from source.
+```sh
+obsbot-tool preset 2
+```
+
+The camera wakes if necessary and moves to your saved position.
+When the call ends, put the camera to sleep with `obsbot-tool sleep`.
+
+## What you need
+
+- **One original OBSBOT Tiny** (USB ID `3564:fef0`). The tool supports only
+  this model. It stops if it finds more than one Tiny.
+- **Rust and Cargo** to build the tool.
+- **A C compiler** for the USB library. Cargo builds libusb from source.
+  On macOS, the Xcode Command Line Tools include a C compiler.
+
+The tool talks directly to the camera over USB without a background service.
+It never captures video or audio. Your OBSBOT Center settings stay the same.
+Use OBSBOT Center for firmware updates.
+
+## Install and check the camera
+
+Run these commands from the project folder.
+
+```sh
+cargo install --path . --locked
+obsbot-tool status
+```
+
+The `status` command checks the camera without waking it. If the camera
+is asleep, you see this result.
+
+```text
+power=asleep tracking=inactive
+```
+
+The camera can remember its last tracking setting while it sleeps.
+Once it wakes, `status` can show that setting again, for example
+`power=awake tracking=locked`.
+
+To try the tool without installing it, run these commands instead.
 
 ```sh
 cargo build --release --locked
 ./target/release/obsbot-tool status
 ```
 
-For a command on your PATH, run `cargo install --path . --locked`.
+## Camera controls
 
-| Command | Effect |
+| What you want to do | Command |
 | --- | --- |
-| `obsbot-tool status` | Read power and tracking, e.g. `power=awake tracking=locked` |
-| `obsbot-tool activate` | Wake the camera. `wake` is an alias. |
-| `obsbot-tool sleep` | Put the camera to sleep. |
-| `obsbot-tool lock` | Acquire a subject for AI tracking. Keep the subject in view. |
-| `obsbot-tool unlock` | Release the tracking target. |
-| `obsbot-tool zoom` | Read the current zoom level. |
-| `obsbot-tool zoom 50` | Set zoom halfway between the widest view (0) and maximum zoom (100). |
-| `obsbot-tool gimbal reset` | Recall the startup position, which can also change zoom. |
-| `obsbot-tool preset list` | List saved slots, even while the camera sleeps. |
-| `obsbot-tool preset recall 2` | Recall Center's second saved position. `preset 2` works too. |
+| Check power and tracking | `obsbot-tool status` |
+| Wake the camera | `obsbot-tool wake` or `obsbot-tool activate` |
+| Put the camera to sleep | `obsbot-tool sleep` |
+| Ask the camera to follow you | `obsbot-tool lock` |
+| Stop tracking | `obsbot-tool unlock` |
+| Check the zoom level | `obsbot-tool zoom` |
+| Set zoom to the middle of the range | `obsbot-tool zoom 50` |
+| Return the camera to its startup position | `obsbot-tool gimbal reset` |
+| List your saved presets | `obsbot-tool preset list` |
+| Recall preset 2 | `obsbot-tool preset 2` or `obsbot-tool preset recall 2` |
 
-### Wake automatically
+### How do I keep the camera still?
 
-By default, `lock`, `unlock`, `zoom` (read or set), `gimbal reset` and preset
-recall wake a sleeping Tiny and wait for it to report that it's awake.
-The camera stays awake afterward. `status`, `preset list`, `sleep` and
-attempts to recall an empty slot never wake it.
+Run `obsbot-tool unlock` before you recall a preset. This stops the camera
+from following you as you move. To resume AI tracking, run
+`obsbot-tool lock` while you are in view. Neither command changes the lens
+focus.
 
-Pass `--no-auto-activate` before or after the command to disable automatic
-wake-up for that invocation. If the command needs an awake camera and the
-Tiny is asleep, the tool exits with code 1 and leaves it asleep.
+### How do I save a preset?
+
+Use OBSBOT Center to save a camera position in slot 1, 2 or 3.
+Run `obsbot-tool preset list` to see which slots contain presets.
+The tool never creates, replaces or deletes a preset.
+
+### What do the zoom numbers mean?
+
+Use a whole number from 0 (widest view) to 100 (maximum zoom).
+A gimbal reset can also change the zoom level.
+
+## When does the camera wake?
+
+By default, `lock`, `unlock`, `zoom`, `gimbal reset` and preset recall wake
+the camera if necessary. The tool waits until the camera reports that it
+is awake. **The camera stays awake after the command ends.**
+
+The commands `status`, `preset list` and `sleep` never wake the camera.
+If you select an empty preset slot, the tool reports an error without
+waking the camera.
+
+Even a zoom check can wake the camera. A sleeping Tiny can report zero
+regardless of its actual zoom level. To check zoom only if the camera
+is already awake, run this command.
 
 ```sh
-obsbot-tool --no-auto-activate preset 2
-obsbot-tool zoom 50 --no-auto-activate
+obsbot-tool --no-auto-activate zoom
 ```
 
-Existing scripts can still pass `--auto-activate` explicitly.
+You can put `--no-auto-activate` before or after the command. With this
+option, the tool exits with code 1 if it would otherwise wake the camera
+automatically. Existing scripts can still use `--auto-activate`.
 
-### Command behavior
+## If you use scripts
 
-Center's **AI Lock/Unlock** controls whom the camera follows.
-Both commands leave lens focus unchanged.
-While asleep, the camera can retain the old lock flag, so the CLI reports
-`tracking=inactive`.
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The command succeeded. |
+| `1` | The tool could not complete the command or check the result. |
+| `2` | The command or its arguments were invalid. |
 
-Zoom uses whole percentages of the supported range. The tool checks that
-the camera is awake because a sleeping Tiny can report a misleading zero.
+For preset recall and gimbal reset, success means the camera accepted
+the request. The camera may still move after the command ends.
 
-The CLI uses Center's slot numbers 1, 2 and 3. It checks for a saved
-position before recall and never creates, replaces or deletes presets.
-To keep a steady frame, run `unlock` before moving the camera.
+For power, tracking and zoom, the tool sends a command only if the setting
+needs to change. It checks the result for up to about three seconds.
+The camera may apply the change even if the check fails.
+Check `status` or `zoom` before you try again.
 
-Power, tracking and zoom commands skip redundant writes and check the
-reported state for up to about three seconds. For gimbal reset and preset
-recall, exit code 0 means the camera accepted the USB request. Movement can
-continue after the command exits. Code 1 means a device or verification
-error and code 2 means invalid usage. If verification fails, check `status`
-or `zoom` before retrying. The command may have taken effect.
+## Tests and USB details
 
-## Verification
+We tested power, tracking, zoom, gimbal reset and all three presets on an
+original Tiny. OBSBOT Center ran on an Apple silicon Mac during the tests.
+The tests left the saved presets intact.
 
-Tested power, tracking, zoom, gimbal reset and all three preset slots on an
-original Tiny with OBSBOT Center running on Apple silicon. The saved preset
-data was unchanged. Other models are excluded, and the tool refuses to
-choose between multiple Tiny cameras.
-
-Run `cargo test --locked` without hardware. See the [protocol notes](docs/tiny.md)
-for the REA findings, additional controls and hardware test results.
+Run `cargo test --locked` to test the code without a camera.
+The [USB protocol notes](docs/tiny.md) explain how we identified the
+commands, which ones we tested and what else the camera can do.
