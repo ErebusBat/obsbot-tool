@@ -29,6 +29,23 @@ For a command on your PATH, run `cargo install --path . --locked`.
 | `obsbot-tool preset list` | List saved slots, even while the camera sleeps. |
 | `obsbot-tool preset recall 2` | Recall Center's second saved position. `preset 2` works too. |
 
+### Wake automatically
+
+Pass `--auto-activate` before or after a command to wake a sleeping Tiny
+and wait for it to report that it's awake. The camera stays awake afterward.
+
+```sh
+obsbot-tool --auto-activate preset 2
+obsbot-tool zoom 50 --auto-activate
+```
+
+This works with `lock`, `unlock`, both forms of `zoom`, `gimbal reset` and
+preset recall. Without the flag, these commands still require an awake
+camera. `status`, `preset list` and `sleep` never wake it. An empty preset
+slot also leaves a sleeping camera asleep.
+
+### Command behavior
+
 Center's **AI Lock/Unlock** controls whom the camera follows.
 Both commands leave lens focus unchanged and require an awake camera.
 While asleep, the camera can retain the old lock flag, so the CLI reports

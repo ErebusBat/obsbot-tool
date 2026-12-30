@@ -12,22 +12,21 @@ pub enum Command {
 }
 
 impl Command {
-    // Each invocation sends at most one V0 frame, starting at sequence zero.
     // See docs/tiny.md for the derivation and USB request layout.
-    pub fn report(self) -> Report {
+    pub fn report(self, sequence: u16) -> Report {
         let (route, command, payload): (u8, u16, &[u8]) = match self {
             Self::Activate => (0xe1, 0x13c2, &[1, 1]),
             Self::Sleep => (0xe1, 0x13c2, &[1, 3]),
             Self::Lock => (0xe3, 0x3067, &[0]),
             Self::Unlock => (0xe3, 0x3066, &[]),
         };
-        v0_frame(route, command, payload)
+        v0_frame(sequence, route, command, payload)
     }
 }
 
 // Center's Reset Gimbal recalls the boot position. It has no status flag.
-pub fn gimbal_reset() -> Report {
-    v0_frame(0xe3, 0x303a, &[])
+pub fn gimbal_reset(sequence: u16) -> Report {
+    v0_frame(sequence, 0xe3, 0x303a, &[])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,12 +70,13 @@ impl Preset {
     }
 }
 
-fn v0_frame(route: u8, command: u16, payload: &[u8]) -> Report {
+fn v0_frame(sequence: u16, route: u8, command: u16, payload: &[u8]) -> Report {
     let mut frame = [0; REPORT_SIZE];
     let len = 12 + payload.len();
     frame[0] = 0xaa;
     frame[1..3].copy_from_slice(&(len as u16).to_be_bytes());
     frame[3] = 0x10;
+    frame[4..6].copy_from_slice(&sequence.to_be_bytes());
     frame[9] = route;
     frame[10..12].copy_from_slice(&command.to_be_bytes());
     frame[12..len].copy_from_slice(payload);
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn reset_recalls_boot_position_with_no_payload() {
-        let report = gimbal_reset();
+        let report = gimbal_reset(0);
         assert_eq!(
             &report[..12],
             &[0xaa, 0, 12, 0x10, 0, 0, 0x3e, 0x68, 0, 0xe3, 0x30, 0x3a]
@@ -211,10 +211,16 @@ mod tests {
             ),
         ];
         for &(command, expected) in cases {
-            let report = command.report();
+            let report = command.report(0);
             assert_eq!(&report[..expected.len()], expected);
             assert!(report[expected.len()..].iter().all(|b| *b == 0));
         }
+    }
+
+    #[test]
+    fn second_frame_includes_the_sequence_in_its_checksum() {
+        assert_eq!(Command::Unlock.report(1)[4..8], [0, 1, 0xc7, 0x78]);
+        assert_eq!(gimbal_reset(1)[4..8], [0, 1, 0xfe, 0x78]);
     }
 
     #[test]

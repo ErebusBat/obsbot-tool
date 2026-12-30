@@ -58,7 +58,18 @@ Read byte 9 for power (1 awake, 3 asleep) and byte 0 for AI tracking (0 off,
 1 on when awake). Check the transfer length before interpreting either.
 A completed SET_CUR only confirms USB delivery. For power and tracking the
 CLI polls status every 100 ms for up to about three seconds to confirm the
-requested change. It sends at most one command per invocation.
+requested change.
+
+With `--auto-activate`, an operation that needs power first sends Activate
+if byte 9 is 3. It waits for byte 9 to become 1 before continuing. The
+tracking check uses that fresh report because the lock flag may change
+during wake-up. An unknown power state or failed wake stops the operation.
+
+The V0 sequence starts at zero on each open. If activation is followed by
+a second V0 command, that frame uses sequence 1 with a recomputed CRC.
+On the connected Tiny, `--auto-activate unlock` went from asleep to awake
+and unlocked in one invocation. The original 60-byte status report matched
+after restoring tracking and sleep.
 
 ### Command encoding
 

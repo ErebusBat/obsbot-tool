@@ -16,6 +16,7 @@ pub struct UsbCamera {
     handle: DeviceHandle<GlobalContext>,
     message_unit: u16,
     camera_terminal: u16,
+    sequence: u16,
 }
 
 impl UsbCamera {
@@ -49,6 +50,7 @@ impl UsbCamera {
             handle,
             message_unit,
             camera_terminal,
+            sequence: 0,
         })
     }
 
@@ -70,6 +72,12 @@ impl UsbCamera {
         check_size(size, data.len())
     }
 
+    fn write_v0(&mut self, report: Report) -> Result<(), String> {
+        self.write(0x0200, self.message_unit, &report)?;
+        self.sequence = self.sequence.wrapping_add(1);
+        Ok(())
+    }
+
     fn zoom_value(&self, request: u8) -> Result<u16, String> {
         Ok(u16::from_le_bytes(self.read(
             request,
@@ -86,11 +94,11 @@ impl crate::Camera for UsbCamera {
     }
 
     fn send(&mut self, command: Command) -> Result<(), String> {
-        self.write(0x0200, self.message_unit, &command.report())
+        self.write_v0(command.report(self.sequence))
     }
 
     fn reset_gimbal(&mut self) -> Result<(), String> {
-        self.write(0x0200, self.message_unit, &crate::protocol::gimbal_reset())
+        self.write_v0(crate::protocol::gimbal_reset(self.sequence))
     }
 
     fn presets(&mut self) -> Result<Vec<Preset>, String> {
