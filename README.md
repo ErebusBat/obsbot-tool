@@ -17,11 +17,11 @@ When the call ends, put the camera to sleep with `obsbot-tool sleep`.
 
 - **One original OBSBOT Tiny** (USB ID `3564:fef0`). The tool supports only
   this model. It stops if it finds more than one Tiny.
-- **Rust and Cargo** to build the tool.
-- **A C compiler** for the USB library. Cargo builds libusb from source.
-  On macOS, the Xcode Command Line Tools include a C compiler.
+- **Rust and Cargo** to build the tool. On macOS, the Xcode Command Line
+  Tools provide the linker.
 
-The tool talks directly to the camera over USB without a background service.
+The tool uses the Rust library `nusb` to talk directly to the camera over
+USB. You can build and run it without `libusb` or a background service.
 It never captures video or audio. Your OBSBOT Center settings stay the same.
 Use OBSBOT Center for firmware updates.
 
@@ -128,6 +128,9 @@ Check `status` or `zoom` before you try again.
 We tested power, tracking, zoom, gimbal reset and all three presets on an
 original Tiny. OBSBOT Center ran on an Apple silicon Mac during the tests.
 The tests left the saved presets intact.
+
+We also checked that the code compiles for Linux on x86-64. We only tested
+the camera on macOS. This version does not support Windows.
 
 Run `cargo test --locked` to test the code without a camera.
 The [USB protocol notes](docs/tiny.md) explain how we identified the

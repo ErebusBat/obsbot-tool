@@ -1,7 +1,7 @@
 # OBSBOT Tiny USB controls
 
 The original Tiny accepts wake, sleep, AI tracking, zoom and gimbal controls on
-its USB VideoControl interface. The CLI needs only libusb. It never opens a
+its USB VideoControl interface. The CLI uses `nusb`. It never opens a
 stream, loads OBSBOT code, or changes Center preferences. Firmware management
 stays in OBSBOT Center. There is no arbitrary command or file upload interface.
 
@@ -9,8 +9,8 @@ stays in OBSBOT Center. There is no arbitrary command or file upload interface.
 
 On 2026-12-30 an original Tiny (`3564:fef0`, `bcdDevice=0409`) was connected
 to an Apple silicon Mac. OBSBOT Center was running with OSC disabled. The
-release binary ran these commands in order. A separate libusb reader checked
-the raw reports. Times are from one run and include polling.
+original `rusb` build ran these commands in order. A separate libusb reader
+checked the raw reports. Times are from one run and include polling.
 
 | Step | Status byte 9 | Status byte 0 | CLI result | Elapsed |
 | --- | --- | --- | --- | --- |
@@ -30,6 +30,31 @@ To repeat the test, choose a time when physical movement is OK. Start with
 `status`, wake if necessary, note the awake lock state, change tracking,
 restore it, and restore power last. Check `status` again. A sleeping camera
 does not expose its previous tracking state in the CLI until it wakes.
+
+### Testing the Rust USB library
+
+We tested `nusb` 0.2.11 on the same model with OBSBOT Center running on
+Apple silicon. A separate libusb reader checked the results. A clean build
+with `CC` set to a nonexistent path succeeded. The CLI uses macOS IOKit
+through `nusb` and has no libusb dependency.
+
+- While the camera slept, both builds reported `power=asleep tracking=inactive`
+  and `presets=1,2,3`. Both returned code 1 for `--no-auto-activate zoom`
+  without waking the camera.
+- A single `unlock` woke the camera and released tracking. The original
+  build confirmed the change. Both readers confirmed a zoom change from
+  50 to 37.
+- We recalled slots 3, 1 and 2, then reset the gimbal. Independent reads
+  of zoom, pan and tilt showed a change after each request. These readings
+  do not establish when the camera finished moving.
+- We restored zoom to 50, locked tracking and put the camera to sleep.
+  The 60-byte status and preset reports each matched their initial contents.
+  The gimbal reset changed the angle. We did not restore the exact angle.
+
+We did not open a video or audio stream or test during an active call.
+The code passed `cargo check` for `x86_64-unknown-linux-gnu`. We did not
+test the camera on Linux. On Windows, `nusb` requires an interface claim
+for control transfers. The CLI does not implement that path.
 
 ## USB transport
 
@@ -52,6 +77,12 @@ except the byte count.
 | --- | --- | --- | --- | --- |
 | Read status | a1 | 81 GET_CUR | 0600 | 60 |
 | Send V0 command | 21 | 01 SET_CUR | 0200 | 60 |
+
+Use `Device::control_in` and `Device::control_out` with `ControlType::Class`
+and `Recipient::Interface`. Both use a 750 ms timeout. The CLI checks every
+read for the exact length. The `nusb` write API returns success or an error
+without a byte count, so the CLI cannot independently detect a short write.
+Gimbal reset and preset recall have no verified completion flag.
 
 The status response is a plain report, separate from the command format.
 Read byte 9 for power (1 awake, 3 asleep) and byte 0 for AI tracking (0 off,
