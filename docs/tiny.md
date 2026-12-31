@@ -199,6 +199,21 @@ not expected values for other users' presets. The original sleep, tracking
 and zoom settings were restored. The saved preset list matched byte for
 byte. The exact initial physical angle was not verified.
 
+## Framing
+
+The Center OSC reference lists headroom, standard and motion as 0, 1 and 2.
+Main at `0x10009c708` through `0x10009c7b0` translates those values to
+**1, 0 and 2** respectively for the direct device branch.
+`aiSetTrackingModeR` at `0x1b61c` uses route `e3`, command `3091` and
+one mode byte. The CLI sends this request without acquiring or releasing
+a target.
+
+On the original Tiny, all three USB writes succeeded with tracking both
+locked and unlocked. The 60-byte status report showed no mode change.
+With tracking locked, tilt increased on both switches from standard to
+headroom. Subject movement could also affect these readings. The test
+did not establish motion mode's tracking behavior or capture video.
+
 ## Additional controls
 
 These are candidates for a later change. Only the reads identified below
@@ -206,7 +221,6 @@ were tested. The CLI has no commands for these writes.
 
 | Feature | Center path and next implementation detail |
 | --- | --- |
-| Tracking style | Main `0x10009c708` through `0x10009c7b0` translates OSC 0/1/2 to SDK 1/0/2 in the direct device branch. `aiSetTrackingModeR` at `0x1b61c` yields route `e3`, command `3091`, one mode byte. Separate from acquiring a target. |
 | Pan and tilt | Main's directional handlers call `aiSetGimbalSpeedCtrlR` at `0x19cd4`. V0 uses route `e3`, command `3023`, byte `03` and three little-endian floats in argument order 3, 1, 2. Establish axis signs, speed limits and a reliable stop before adding movement. |
 | Mirror and idle timer | `cameraSetImageFlipHorizonU` at `0x2aea8` and `cameraSetSuspendTimeU` at `0x2af58` use extension selector 6 for writes. Prefixes are `14 01 <bool>` and `0b 02 <u16-le>`, padded to 60 bytes. Timer units and persistence need verification. |
 | Lens focus | Main `0x1000a086c` calls `cameraSetFocusAbsolute` at `0x36990`, which uses `uvcFocusAbsoluteSet` at `0x470a0`. Terminal 1, selector `08` for auto (one byte) and `06` for absolute (two bytes). Reads returned auto 1 and range 0-100 in steps of 1. The camera terminal bitmap `1a 1e 00` omits the focus bits. Successful reads alone do not prove a movable lens or working focus writes. |

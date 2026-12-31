@@ -24,6 +24,21 @@ impl Command {
     }
 }
 
+// The Tiny's USB values differ from Center's OSC numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Framing {
+    Standard = 0,
+    Headroom = 1,
+    Motion = 2,
+}
+
+impl Framing {
+    pub fn report(self, sequence: u16) -> Report {
+        v0_frame(sequence, 0xe3, 0x3091, &[self as u8])
+    }
+}
+
 // Center's Reset Gimbal recalls the boot position. It has no status flag.
 pub fn gimbal_reset(sequence: u16) -> Report {
     v0_frame(sequence, 0xe3, 0x303a, &[])

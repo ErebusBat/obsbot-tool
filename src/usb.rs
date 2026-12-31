@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use rusb::{DeviceHandle, GlobalContext};
 
-use crate::protocol::{Command, Preset, Report, Status};
+use crate::protocol::{Command, Framing, Preset, Report, Status};
 
 const TINY: (u16, u16) = (0x3564, 0xfef0);
 const MESSAGE_GUID: [u8; 16] = [
@@ -20,13 +20,24 @@ pub struct UsbCamera {
 }
 
 impl UsbCamera {
-    pub fn open() -> Result<Self, String> {
+    fn devices() -> Result<Vec<rusb::Device<GlobalContext>>, String> {
         let devices = rusb::devices().map_err(|e| format!("Cannot enumerate USB devices ({e})"))?;
-        let mut matches = devices.iter().filter(|device| {
-            device
-                .device_descriptor()
-                .is_ok_and(|desc| (desc.vendor_id(), desc.product_id()) == TINY)
-        });
+        Ok(devices
+            .iter()
+            .filter(|device| {
+                device
+                    .device_descriptor()
+                    .is_ok_and(|desc| (desc.vendor_id(), desc.product_id()) == TINY)
+            })
+            .collect())
+    }
+
+    pub fn connected() -> Result<bool, String> {
+        Ok(!Self::devices()?.is_empty())
+    }
+
+    pub fn open() -> Result<Self, String> {
+        let mut matches = Self::devices()?.into_iter();
         let device = matches
             .next()
             .ok_or("No original OBSBOT Tiny (3564:fef0) found")?;
@@ -95,6 +106,10 @@ impl crate::Camera for UsbCamera {
 
     fn send(&mut self, command: Command) -> Result<(), String> {
         self.write_v0(command.report(self.sequence))
+    }
+
+    fn set_framing(&mut self, mode: Framing) -> Result<(), String> {
+        self.write_v0(mode.report(self.sequence))
     }
 
     fn reset_gimbal(&mut self) -> Result<(), String> {

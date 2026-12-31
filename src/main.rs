@@ -4,7 +4,7 @@ mod usb;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use protocol::{Command, Preset, Status};
+use protocol::{Command, Framing, Preset, Status};
 use usb::UsbCamera;
 
 trait Camera {
@@ -12,6 +12,7 @@ trait Camera {
     fn send(&mut self, command: Command) -> Result<(), String>;
     fn zoom(&mut self) -> Result<u16, String>;
     fn set_zoom(&mut self, value: u16) -> Result<(), String>;
+    fn set_framing(&mut self, mode: Framing) -> Result<(), String>;
     fn reset_gimbal(&mut self) -> Result<(), String>;
     fn presets(&mut self) -> Result<Vec<Preset>, String>;
     fn recall(&mut self, preset: Preset) -> Result<(), String>;
@@ -25,11 +26,13 @@ Usage: obsbot-tool [--no-auto-activate] <command> [arguments]
   --auto-activate     Wake if needed and leave the camera awake (default)
   --no-auto-activate  Fail if the command would wake the camera automatically
 
+  connected         Silent USB check (0 connected, 3 absent, 1 USB error)
   status            Read power and AI tracking state
   activate          Wake the camera (alias: wake)
   sleep             Put the camera to sleep
   lock              Ask AI tracking to acquire a subject
   unlock            Release the tracking target
+  framing MODE      Set tracking style (headroom, standard, motion)
   zoom [N]          Read zoom or set it to N percent of the range (0-100)
   gimbal reset      Return to the camera's startup position
   preset list       List saved slots without moving the camera
@@ -40,9 +43,11 @@ Lock and unlock leave optical focus alone.";
 #[derive(Debug, PartialEq)]
 enum Action {
     Help,
+    Connected,
     Status,
     Control(Command),
     Zoom(Option<u16>),
+    Framing(Framing),
     GimbalReset,
     PresetList,
     Recall(Preset),
@@ -77,11 +82,16 @@ fn parse<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Cli, &'static st
 fn parse_action(args: &[&str]) -> Result<Action, &'static str> {
     match args {
         ["-h" | "--help" | "help"] => Ok(Action::Help),
+        ["connected"] => Ok(Action::Connected),
         ["status"] => Ok(Action::Status),
         ["activate" | "wake"] => Ok(Action::Control(Command::Activate)),
         ["sleep"] => Ok(Action::Control(Command::Sleep)),
         ["lock"] => Ok(Action::Control(Command::Lock)),
         ["unlock"] => Ok(Action::Control(Command::Unlock)),
+        ["framing", "headroom"] => Ok(Action::Framing(Framing::Headroom)),
+        ["framing", "standard"] => Ok(Action::Framing(Framing::Standard)),
+        ["framing", "motion"] => Ok(Action::Framing(Framing::Motion)),
+        ["framing", ..] => Err("Choose framing headroom, standard or motion."),
         ["gimbal", "reset"] => Ok(Action::GimbalReset),
         ["preset", "list"] => Ok(Action::PresetList),
         ["preset", "recall", slot] | ["preset", slot] => slot
@@ -111,6 +121,10 @@ fn main() -> ExitCode {
             println!("{HELP}");
             return ExitCode::SUCCESS;
         }
+        Ok(Cli {
+            action: Action::Connected,
+            ..
+        }) => return connection_exit(UsbCamera::connected()),
         Ok(cli) => cli,
         Err(error) => {
             eprintln!("{error}\n\n{HELP}");
@@ -130,9 +144,20 @@ fn main() -> ExitCode {
     }
 }
 
+fn connection_exit(result: Result<bool, String>) -> ExitCode {
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(3),
+        Err(error) => {
+            eprintln!("obsbot-tool: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run(camera: &mut impl Camera, cli: Cli) -> Result<String, String> {
     match cli.action {
-        Action::Help => Ok(HELP.into()),
+        Action::Help | Action::Connected => unreachable!("handled before opening the camera"),
         Action::Status => Ok(camera.status()?.to_string()),
         Action::Control(command) => {
             let status = match command {
@@ -143,6 +168,16 @@ fn run(camera: &mut impl Camera, cli: Cli) -> Result<String, String> {
                 return Ok(status.to_string());
             }
             send_and_verify(camera, command).map(|s| s.to_string())
+        }
+        Action::Framing(mode) => {
+            ensure_awake(camera, cli.auto_activate)?;
+            camera.set_framing(mode)?;
+            let name = match mode {
+                Framing::Headroom => "headroom",
+                Framing::Standard => "standard",
+                Framing::Motion => "motion",
+            };
+            Ok(format!("framing={name} request=sent"))
         }
         Action::GimbalReset => {
             ensure_awake(camera, cli.auto_activate)?;
@@ -237,6 +272,15 @@ fn wait_for<T: std::fmt::Display>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connected_distinguishes_absence_from_usb_errors() {
+        assert_eq!(parse(["connected"]).unwrap().action, Action::Connected);
+        assert!(parse(["connected", "extra"]).is_err());
+        assert_eq!(connection_exit(Ok(true)), ExitCode::SUCCESS);
+        assert_eq!(connection_exit(Ok(false)), ExitCode::from(3));
+        assert_eq!(connection_exit(Err("USB error".into())), ExitCode::FAILURE);
+    }
     use protocol::REPORT_SIZE;
 
     #[derive(Default)]
@@ -245,6 +289,7 @@ mod tests {
         sent: Vec<Command>,
         zoom: u16,
         zoom_writes: Vec<u16>,
+        framing: Vec<Framing>,
         resets: usize,
         saved: Vec<Preset>,
         recalls: Vec<Preset>,
@@ -269,6 +314,11 @@ mod tests {
         fn set_zoom(&mut self, value: u16) -> Result<(), String> {
             self.zoom_writes.push(value);
             self.zoom = value;
+            Ok(())
+        }
+
+        fn set_framing(&mut self, mode: Framing) -> Result<(), String> {
+            self.framing.push(mode);
             Ok(())
         }
 
@@ -309,6 +359,38 @@ mod tests {
             );
         }
         assert!(camera.sent.is_empty());
+    }
+
+    #[test]
+    fn framing_sends_the_selected_usb_mode_without_changing_lock() {
+        let mut camera = FakeCamera::default();
+        for (name, byte) in [("headroom", 1), ("standard", 0), ("motion", 2)] {
+            camera.readings.push_back(reading(1, 1));
+            assert_eq!(
+                invoke(&mut camera, &["framing", name]),
+                Ok(format!("framing={name} request=sent"))
+            );
+            let report = camera.framing.pop().unwrap().report(7);
+            assert_eq!(report[..6], [0xaa, 0, 13, 0x10, 0, 7]);
+            assert_eq!(report[9..13], [0xe3, 0x30, 0x91, byte]);
+        }
+        assert!(camera.sent.is_empty());
+    }
+
+    #[test]
+    fn framing_validates_arguments_and_respects_sleep() {
+        assert!(parse(["framing"]).is_err());
+        assert!(parse(["framing", "unknown"]).is_err());
+        assert!(parse(["framing", "standard", "motion"]).is_err());
+        let mut camera = FakeCamera::default();
+        camera.readings.push_back(reading(3, 0));
+        assert!(invoke(&mut camera, &["--no-auto-activate", "framing", "motion"]).is_err());
+        assert!(camera.sent.is_empty());
+        assert!(camera.framing.is_empty());
+        camera.readings.extend([reading(3, 0), reading(1, 0)]);
+        invoke(&mut camera, &["framing", "motion"]).unwrap();
+        assert_eq!(camera.sent, [Command::Activate]);
+        assert_eq!(camera.framing, [Framing::Motion]);
     }
 
     #[test]

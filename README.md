@@ -32,7 +32,7 @@ For the default build, stay on `main`. To use the C library, run
 ## Camera requirements
 
 Connect one **original OBSBOT Tiny** (USB ID `3564:fef0`). The tool supports
-only this model. It stops if it finds more than one Tiny.
+only this model. Commands that open the camera stop if they find more than one Tiny.
 
 The tool talks directly to the camera over USB without a background service.
 It never captures video or audio. Your OBSBOT Center settings stay the same.
@@ -69,11 +69,13 @@ cargo build --release --locked
 
 | What you want to do | Command |
 | --- | --- |
+| Check USB connection | `obsbot-tool connected` |
 | Check power and tracking | `obsbot-tool status` |
 | Wake the camera | `obsbot-tool wake` or `obsbot-tool activate` |
 | Put the camera to sleep | `obsbot-tool sleep` |
 | Ask the camera to follow you | `obsbot-tool lock` |
 | Stop tracking | `obsbot-tool unlock` |
+| Choose tracking style | `obsbot-tool framing headroom`, `framing standard` or `framing motion` |
 | Check the zoom level | `obsbot-tool zoom` |
 | Set zoom to the middle of the range | `obsbot-tool zoom 50` |
 | Return the camera to its startup position | `obsbot-tool gimbal reset` |
@@ -86,6 +88,15 @@ Run `obsbot-tool unlock` before you recall a preset. This stops the camera
 from following you as you move. To resume AI tracking, run
 `obsbot-tool lock` while you are in view. Neither command changes the lens
 focus.
+
+### How do I change framing?
+
+Run `obsbot-tool framing headroom`, `obsbot-tool framing standard` or
+`obsbot-tool framing motion`. The command leaves subject selection alone.
+If tracking is off, run `obsbot-tool lock` to start following a subject.
+
+The tool reports USB delivery (for example, `framing=motion request=sent`).
+It cannot read back the active framing mode.
 
 ### How do I save a preset?
 
@@ -100,7 +111,7 @@ A gimbal reset can also change the zoom level.
 
 ## When does the camera wake?
 
-By default, `lock`, `unlock`, `zoom`, `gimbal reset` and preset recall wake
+By default, `lock`, `unlock`, `framing`, `zoom`, `gimbal reset` and preset recall wake
 the camera if necessary. The tool waits until the camera reports that it
 is awake. **The camera stays awake after the command ends.**
 
@@ -122,16 +133,28 @@ automatically. Existing scripts can still use `--auto-activate`.
 
 ## If you use scripts
 
+`obsbot-tool connected` silently exits with code 0 if USB lists at least
+one original Tiny, even if asleep, or 3 if none are present. It never opens
+or wakes the camera. If USB enumeration fails, it prints an error to stderr
+and exits with code 1.
+
+```sh
+if obsbot-tool connected; then
+    obsbot-tool preset 2
+fi
+```
+
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The command succeeded. |
 | `1` | The tool could not complete the command or check the result. |
 | `2` | The command or its arguments were invalid. |
+| `3` | `connected` found no original OBSBOT Tiny. |
 
 For preset recall and gimbal reset, success means the camera accepted
 the request. The camera may still move after the command ends.
 
-For power, tracking and zoom, the tool sends a command only if the setting
+For power, lock, unlock and zoom, the tool sends a command only if the setting
 needs to change. It checks the result for up to about three seconds.
 The camera may apply the change even if the check fails.
 Check `status` or `zoom` before you try again.
